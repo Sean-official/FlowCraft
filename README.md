@@ -4,6 +4,10 @@
 
 例如，读取订单表，提取商品名和数量，再导出明细。源表只需读取一次，多个后续步骤可以共享同一份结果。
 
+[阅读完整项目报告](docs/project-report.md) · [查看工作流操作说明](docs/workflows.md)
+
+报告介绍计划生成、后台执行与中断恢复，并分析 OfficeBench 和 ToolMaze 共 150 次对照运行的通过率、故障恢复和模型开销。
+
 ## 本地启动
 
 使用 Windows 10/11、Python 3.11 或 3.12、[uv](https://docs.astral.sh/uv/) 和 Node.js 22.12 或更高版本。在仓库根目录打开 PowerShell。以下命令使用源码目录运行，请保留前端、脚本和配置目录。
@@ -44,7 +48,7 @@ npm.cmd run test:e2e --prefix frontend
 
 首次单独构建前先执行 `npm.cmd ci --prefix frontend`。浏览器测试使用本地 Edge、临时工作区和模拟模型，测试端口为 8774。请串行运行。
 
-后端入口位于 [src/agentos](src/agentos)，保留原有 Python 包名和 `agentos` 命令。前端位于 [frontend/src](frontend/src)。参见[工作流说明](docs/workflows.md)和 [v5 示例](examples/quickstart/复核材料副本.workflow.json)。
+后端入口位于 [src/agentos](src/agentos)，保留原有 Python 包名和 `agentos` 命令。前端位于 [frontend/src](frontend/src)。参见 [v5 示例](examples/quickstart/复核材料副本.workflow.json)。
 
 ## 许可
 
