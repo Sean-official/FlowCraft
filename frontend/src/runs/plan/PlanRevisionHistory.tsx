@@ -1,0 +1,23 @@
+import {PlanEvidence} from './PlanEvidence';
+import {formatRecordGroupName, resolveRunStep, runToolLabel} from '../runLabels';
+import type {Run} from '../types';
+
+export default function PlanRevisionHistory({run}: {run:Run}) {
+  if (!run.plan_revisions?.length) return null;
+  return <section className="studio-run-outputs" aria-label="运行中的计划调整">
+    <h3>运行中的计划调整</h3>
+    {run.plan_revisions.map((change,index)=>{
+      const step = resolveRunStep(run,change.node_id);
+      return <details key={change.revision} className="node-verification">
+        <summary>第 {index+1} 次调整{step&&` · ${step.label}`}</summary>
+        <p>{change.reason}</p>
+        {change.selected!==undefined&&change.method!=='browser.archive'&&<p>本次选择 · {formatRecordGroupName(change.selected)}</p>}
+        <PlanEvidence run={run} step={change.node_id} digest={change.evidence_sha256}/>
+        {change.previous_tool && change.replacement_tool
+          ? <p>操作调整 · {runToolLabel(change.previous_tool)} → {runToolLabel(change.replacement_tool)}</p>
+          : <p>采用方式 · {runToolLabel(change.method)}</p>}
+        {!!change.added_steps.length && <p>补充步骤 · {change.added_steps.map(id=>resolveRunStep(run,id)?.label||runToolLabel(change.method)).join('、')}</p>}
+      </details>;
+    })}
+  </section>;
+}

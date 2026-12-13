@@ -1,0 +1,210 @@
+.workspace-panel {
+  min-width: 0;
+  color: var(--text);
+}
+
+.workspace-panel-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 12px 11px;
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-panel-heading > div { flex: 1; min-width: 0; }
+.workspace-panel-heading .icon-button { flex: none; align-self: center; }
+.workspace-panel-heading h2 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.workspace-root-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.workspace-root-title:hover:enabled { color: var(--primary-hover); text-decoration: underline; }
+.workspace-root-title > svg { flex: none; color: var(--primary); }
+.workspace-root-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.workspace-panel-heading code {
+  display: block;
+  padding-inline-start: 26px;
+  color: var(--muted);
+  font: 11px/1.5 Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-panel .workspace-browser-toolbar {
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+}
+
+.workspace-panel .workspace-browser-toolbar > span { font-size: 11px; }
+.workspace-panel .workspace-browser-toolbar > button {
+  flex: 0 0 auto;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.workspace-panel .workspace-browser-toolbar > button:hover:enabled {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.workspace-panel-filters { border-bottom: 1px solid var(--border); }
+.workspace-panel-filters > summary {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.workspace-panel-filters > summary:hover { background: var(--panel); }
+.workspace-panel-filters > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.workspace-panel .workspace-browser-filters { padding: 4px 10px 9px; border-bottom: 0; }
+.workspace-panel .workspace-entries { padding: 4px 6px; }
+.workspace-panel .workspace-empty { padding: 15px 6px; font-size: 12px; }
+.workspace-panel-list { padding: 0; margin: 0; list-style: none; }
+
+.workspace-new-workflow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 7px;
+  color: var(--primary);
+}
+.workspace-new-workflow svg { flex: none; }
+.workspace-new-workflow input {
+  width: 100%;
+  min-width: 0;
+  min-height: 29px;
+  padding: 3px 6px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.workspace-panel .workspace-entry {
+  min-height: 33px;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.workspace-panel .workspace-entry > svg { color: var(--muted); }
+.workspace-panel .workspace-workflow-entry > svg { color: var(--primary); }
+.workspace-panel .workspace-entry:hover:enabled { background: var(--panel); }
+.workspace-panel .workspace-entry:focus-visible { outline-offset: -2px; }
+.workspace-panel .selected > .workspace-entry { background: var(--panel); }
+.workspace-panel .workspace-entry[aria-current='true'] {
+  background: var(--primary-soft);
+  box-shadow: inset 2px 0 var(--primary);
+  color: var(--primary);
+  font-weight: 650;
+}
+
+.workspace-panel .workspace-file-selection { padding: 10px; }
+.workspace-panel .workspace-file-selection > label { font-size: 11px; }
+.workspace-panel .workspace-file-selection > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.workspace-panel .workspace-file-selection input { font: 11px Consolas, monospace; }
+.workspace-panel .workspace-file-selection button:nth-of-type(2) {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.workspace-panel > .failure-panel { margin: 8px 10px; }
+
+.workspace-workflows-panel .workspace-entries { padding: 0 2px 3px 0; }
+.workspace-workflows-panel .workspace-empty { justify-content: flex-start; padding: 7px 6px; }
+
+.workspace-workflows-panel .workspace-entry,
+.workspace-workflows-panel .workspace-new-workflow {
+  min-height: 30px;
+  padding: 2px 6px;
+}
+
+.workspace-workflows-panel .workspace-entry > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-workflows-panel .workspace-new-workflow input { min-height: 26px; }
+.workspace-workflows-panel .workspace-browser-toolbar {
+  padding: 4px 2px;
+  border-bottom: 0;
+}
+
+.workspace-panel .workspace-panel-list .workspace-entry {
+  padding-inline-start: min(calc(6px + var(--workspace-tree-depth, 0) * 13px), 45%);
+}
+
+.workspace-panel .workspace-panel-list .workspace-new-workflow,
+.workspace-panel .workspace-panel-list .workspace-rename-entry {
+  padding-inline-start: min(calc(26px + var(--workspace-tree-depth, 0) * 13px), 55%);
+}
+
+.workspace-panel .workspace-entry[aria-current='location'] {
+  background: var(--panel);
+  color: var(--primary);
+}
+
+.workspace-panel .workspace-entry-chevron {
+  flex: 0 0 12px;
+  width: 12px;
+  color: var(--muted);
+}
+
+.workspace-panel .workspace-entry[aria-expanded='true'] > .workspace-entry-chevron { transform: rotate(90deg); }
+.workspace-panel .workspace-entry-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-tree-state {
+  padding-inline-start: min(calc(var(--workspace-tree-depth, 0) * 13px), 28%);
+}
+
+.workspace-panel .workspace-tree-state .workspace-empty {
+  justify-content: flex-start;
+  padding-block: 8px;
+}
+
+.workspace-panel .workspace-tree-state .workspace-browser-toolbar { border-bottom: 0; }
+.workspace-tree-state > .failure-panel { margin: 4px; }
+
+.workspace-panel .workspace-tree-pagination .workspace-browser-toolbar {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-inline: 2px;
+  border-bottom: 0;
+}
+
+.workspace-tree-pagination .workspace-browser-toolbar > span { white-space: nowrap; }

@@ -1,0 +1,20 @@
+.studio-project-location {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 40;
+  box-sizing: border-box;
+  inline-size: max-content;
+  max-inline-size: min(32rem, calc(100% - 16px));
+  max-block-size: calc(100% - 16px);
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 4px 14px #10182822;
+  font: 12px/1.5 Consolas, monospace;
+  pointer-events: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

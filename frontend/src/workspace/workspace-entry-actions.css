@@ -1,0 +1,140 @@
+.workspace-entry-menu {
+  position: fixed;
+  z-index: 150;
+  width: min(166px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid #dce6e2;
+  border-radius: 9px;
+  background: #f8fbfa;
+  box-shadow: 0 8px 22px #203e4926, 0 2px 6px #203e4914;
+}
+
+.workspace-entry-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #243d46;
+  font-size: 12px;
+  text-align: left;
+}
+
+.workspace-entry-menu > button > svg {
+  flex: none;
+  color: #4b7168;
+}
+
+.workspace-entry-menu > button:hover,
+.workspace-entry-menu > button:focus-visible {
+  background: #e7f1ed;
+}
+
+.workspace-entry-menu > button:focus-visible {
+  outline: 2px solid #428c78;
+  outline-offset: -2px;
+}
+
+.workspace-delete-dialog {
+  width: min(400px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid #dce6e2;
+  border-radius: 12px;
+  background: #f8fbfa;
+  color: #243d46;
+  box-shadow: 0 16px 44px #203e4938;
+}
+
+.workspace-delete-dialog::backdrop {
+  background: #203e4955;
+}
+
+.workspace-delete-dialog-content {
+  padding: clamp(14px, 5vw, 22px);
+}
+
+.workspace-delete-dialog-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.workspace-delete-dialog-icon {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid #f4dad6;
+  border-radius: 8px;
+  background: #fdf0ee;
+  color: var(--danger, #b42318);
+}
+
+.workspace-delete-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.workspace-delete-dialog-content > p {
+  margin: 13px 0 18px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.workspace-delete-dialog-content > p > code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #e7f1ed;
+}
+
+.workspace-delete-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.workspace-delete-dialog-actions > button {
+  min-width: 68px;
+}
+
+.workspace-delete-confirm {
+  background: var(--danger, #b42318);
+  color: white;
+}
+
+.workspace-delete-confirm:hover:enabled {
+  background: #912018;
+}
+
+.workspace-rename-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+}
+
+.workspace-rename-entry > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.workspace-rename-entry input {
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 6px;
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}

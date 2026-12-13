@@ -1,0 +1,28 @@
+.system-apps-trigger {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.system-apps-trigger:hover:enabled { color: var(--primary); background: var(--primary-soft); }
+.system-apps-trigger:disabled { opacity: .55; cursor: default; }
+.system-apps-dialog {
+  box-sizing: border-box; width: min(560px, calc(100vw - 32px)); max-height: 85vh;
+  margin: auto; padding: 0; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 60px #10182830;
+  text-align: left; white-space: normal;
+}
+.system-apps-dialog[open] { display: flex; flex-direction: column; }
+.system-apps-dialog::backdrop { background: #10182866; }
+.system-apps-dialog header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 20px; border-bottom: 1px solid var(--border); }
+.system-apps-dialog h2 { margin: 0; font-size: 18px; }
+.system-apps-dialog header p, .system-apps-list p { color: var(--muted); font-size: 12px; }
+.system-apps-dialog header p { margin: 5px 0 0; }
+.system-apps-tools, .system-apps-status { display: flex; align-items: center; gap: 10px; padding: 12px 20px; }
+.system-apps-tools input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 13px; }
+.system-apps-status { justify-content: space-between; flex-wrap: wrap; padding-top: 0; font-size: 11px; color: var(--muted); }
+.system-apps-dialog .failure-panel { margin: 0 20px 12px; }
+.system-apps-list { min-height: 55px; overflow: auto; overscroll-behavior: contain; padding: 0 20px 14px; }
+.system-apps-list ul { list-style: none; padding: 0; margin: 0; }
+.system-apps-list li { padding: 9px 0; border-top: 1px solid var(--border); font-size: 13px; overflow-wrap: anywhere; }
+.system-app-choice {display:flex;justify-content:space-between;gap:16px;width:100%;border:0;background:transparent;padding:4px 0;text-align:left;color:var(--text);font:inherit;cursor:pointer}
+.system-app-choice span {color:var(--primary);font-size:11px}.system-app-choice:hover {color:var(--primary)}

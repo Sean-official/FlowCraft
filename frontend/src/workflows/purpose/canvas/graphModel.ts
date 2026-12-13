@@ -1,0 +1,90 @@
+import type {ReactNode} from 'react';
+import type {Edge, Node} from '@xyflow/react';
+import {STATUS} from '../../../runs/types';
+import type {CanvasLayout, OutputRef, SubflowLayout} from '../../types';
+import type {PurposeBinding, PurposeGraph, PurposeGraphNode, PurposePortKind, PurposePortOptions, PurposeSubflow} from '../types';
+
+export type ConnectionSource = {type: 'data'; node: string; output: string} | {type: 'order'; node: string};
+export type ConnectionTarget = {type: 'data'; node: string; input: string} | {type: 'order'; node: string};
+export type PreviewChange = 'added' | 'removed' | 'changed';
+export type CardDetails = {
+  expanded: boolean;
+  busy?: string;
+  steps: string;
+  summary?: string;
+  failure?: string | null;
+  previewPorts?: {inputs: Port[]; outputs: Port[]};
+  toggle: () => void;
+  plan?: () => void;
+  review?: () => void;
+};
+export type Port = {name: string; label: string; kind?: PurposePortKind; missing?: boolean; preview?: boolean};
+export type CanvasNode = Node<{
+  spec: PurposeGraphNode;
+  application?: string;
+  inputs: Port[];
+  outputs: Port[];
+  state?: string;
+  diff?: PreviewChange;
+  details?: CardDetails;
+  problem?: boolean;
+  parent?: string;
+  locked: boolean;
+}, 'purposeGraphNode'>;
+export type GroupNode = Node<{parent:string; title:string; controls?:ReactNode}, 'purposeInlineGroup'>;
+export type DisplayNode = CanvasNode | GroupNode;
+export type InlinePurposeGroup = {
+  title: string;
+  suggestionId?: string | null;
+  graph: PurposeSubflow;
+  baseline?: PurposeGraph;
+  selected?: string;
+  statuses?: Record<string,string>;
+  problemNode?: string;
+  controls?: (layout:SubflowLayout) => ReactNode;
+  readOnly: boolean;
+  persist: boolean;
+  onChange: (graph: PurposeGraph) => void;
+};
+export type CanvasEdge = Edge<{
+  type: 'data' | 'order';
+  binding?: PurposeBinding;
+  explicit: boolean;
+  diff?: PreviewChange;
+  problem?: string;
+  group?: string;
+}, 'purposeGraphEdge'>;
+
+export const inputHandleId = (name: string) => `in:${name}`;
+export const outputHandleId = (name: string) => `out:${name}`;
+export const orderInput = 'order-in';
+export const orderOutput = 'order-out';
+export const DATA_EDGE_COLOR = '#326fbc';
+export const ORDER_EDGE_COLOR = '#788594';
+export const CHANGE_LABELS = {added: '新增', removed: '移除', changed: '修改'};
+
+export function executionStatusLabel(state: string) {
+  return state === 'UNKNOWN' ? '结果未知' : STATUS[state] || state;
+}
+
+export type GraphViewProps = {
+  graph: PurposeGraph;
+  layout?: CanvasLayout;
+  selected?: string | null;
+  readOnly: boolean;
+  statuses?: Record<string, string>;
+  portOptions?: PurposePortOptions;
+  details?: Record<string, CardDetails>;
+  groups?: Record<string, InlinePurposeGroup>;
+  onChange: (graph: PurposeGraph) => void;
+  onSelect?: (id: string | null) => void;
+  onSelectStep?: (parent: string, step: string) => void;
+  onPickFile?: (node:string, parent?:string) => void;
+  onInsert?: (source: string, target?: string) => void;
+  onDeliverable?: (source: OutputRef) => void;
+  onPositionsChange?: (positions: CanvasLayout['positions']) => void;
+  onSubflowLayoutChange?: (parent:string, layout:SubflowLayout)=>void;
+  onViewportChange?: (viewport: NonNullable<CanvasLayout['viewport']>) => void;
+  problemNode?: string;
+  focus?: {nodeId?: string; stepId?: string; openSteps?:boolean} | null;
+};

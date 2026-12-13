@@ -1,0 +1,71 @@
+.purpose-settings .extraction-fields {
+  padding: 8px 10px 10px;
+  gap: 8px;
+}
+
+.purpose-settings .match-column {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.extraction-fields-options,
+.extraction-fields-actions,
+.extraction-fields-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px;
+}
+
+.extraction-fields-actions:empty {
+  display: none;
+}
+
+.extraction-fields-options > button {
+  display: inline-flex;
+  min-height: 28px;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+}
+
+.extraction-fields-options > button:not(:disabled),
+.extraction-advanced > summary {
+  cursor: pointer;
+}
+
+.extraction-fields-options > button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.extraction-fields-options > button > svg {
+  flex: none;
+}
+
+.extraction-fields-options > button > span,
+.extraction-field-warning {
+  overflow-wrap: anywhere;
+}
+
+.purpose-settings .extraction-fields-edit > label {
+  flex: 1 1 135px;
+}
+
+.extraction-advanced[open] > summary {
+  margin-bottom: 6px;
+}
+
+.extraction-fields .extraction-field-warning {
+  color: var(--warning);
+}

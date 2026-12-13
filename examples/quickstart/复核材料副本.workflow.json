@@ -1,0 +1,120 @@
+{
+  "filename": "复核材料副本.workflow.json",
+  "layout": {
+    "positions": {},
+    "viewport": null
+  },
+  "workflow": {
+    "schema_version": 5,
+    "name": "复核材料副本",
+    "nodes": [
+      {
+        "id": "backup",
+        "kind": "purpose",
+        "name": "备份材料",
+        "purpose": "保存内容可核对的副本",
+        "inputs": {
+          "source": {
+            "kind": "file",
+            "label": "原件",
+            "value": "source.txt"
+          }
+        },
+        "outputs": {
+          "result": {
+            "kind": "file",
+            "label": "副本"
+          }
+        },
+        "completion": {
+          "fingerprint": "提供可核对的副本内容指纹"
+        },
+        "review": {
+          "purpose": "保存内容可核对的副本",
+          "inputs": {
+            "source": "file"
+          },
+          "outputs": {
+            "result": "file"
+          },
+          "completion": {
+            "fingerprint": "提供可核对的副本内容指纹"
+          }
+        },
+        "subflow": {
+          "nodes": [
+            {
+              "id": "inspect",
+              "tool": "file.inspect",
+              "inputs": {}
+            },
+            {
+              "id": "copy",
+              "tool": "file.copy",
+              "inputs": {
+                "target": "archive.txt"
+              }
+            }
+          ],
+          "input_map": [
+            {
+              "port": "source",
+              "node": "inspect",
+              "input": "path"
+            }
+          ],
+          "bindings": [
+            {
+              "source": {
+                "node": "inspect",
+                "output": "path"
+              },
+              "target": {
+                "node": "copy",
+                "input": "source"
+              }
+            }
+          ],
+          "output_map": {
+            "result": {
+              "node": "copy",
+              "output": "path"
+            }
+          },
+          "evidence": {
+            "fingerprint": {
+              "node": "copy",
+              "output": "path"
+            }
+          }
+        }
+      },
+      {
+        "id": "verify",
+        "tool": "file.verify",
+        "inputs": {}
+      }
+    ],
+    "bindings": [
+      {
+        "source": {
+          "node": "backup",
+          "output": "result"
+        },
+        "target": {
+          "node": "verify",
+          "input": "path"
+        }
+      }
+    ],
+    "deliverables": [
+      {
+        "name": "副本",
+        "source": {
+          "node": "backup",
+          "output": "result"
+        }
+      }
+    ]
+  }
+}

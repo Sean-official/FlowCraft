@@ -1,0 +1,11 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import Workbench from './workbench/Workbench';
+import '@xyflow/react/dist/style.css';
+import './styles/base.css';
+import './styles/theme.css';
+import './workbench/workbench.css';
+import './workbench/authoring.css';
+import theme from '../../config/ui-theme.json';
+Object.entries(theme).forEach(([name,value])=>document.documentElement.style.setProperty('--'+name,value));
+createRoot(document.getElementById('root')!).render(<StrictMode><Workbench/></StrictMode>);

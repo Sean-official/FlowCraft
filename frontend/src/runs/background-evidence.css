@@ -1,0 +1,152 @@
+.child-evidence .desktop-preview-heading > div {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.child-evidence .desktop-preview-heading code {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.child-evidence .child-evidence-state {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.child-evidence .child-evidence-state:is([data-state='SUCCEEDED'], [data-state='VERIFIED']) {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.child-evidence .child-evidence-state:is([data-state='NEEDS_APPROVAL'], [data-state='UNKNOWN'], [data-state='UNCONFIRMED'], [data-state='MODEL_UNCONFIRMED'], [data-state='BUDGET_EXCEEDED']) {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.child-evidence .child-evidence-state:is([data-state='FAILED'], [data-state='CONFLICT'], [data-state='BLOCKED'], [data-state='DENIED'], [data-state='UNSUPPORTED'], [data-state='NO_PROGRESS']) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.child-evidence-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.child-evidence-outcome:empty { display: none; }
+.child-evidence-outcome [data-state='PUBLISHED'] { color: var(--success); }
+.child-evidence-outcome :is([data-state='UNKNOWN'], [data-state='UNCONFIRMED'], [data-state='WAITING_APPROVAL']) {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.child-evidence-details { border-top: 1px solid var(--border); }
+
+.child-evidence-details > summary {
+  padding: 10px 12px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.child-evidence-details > summary:hover { background: var(--panel); }
+.child-evidence-details > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -3px; }
+.child-evidence-details > summary::marker { color: var(--primary); }
+
+.child-evidence-summary {
+  padding: 2px 12px 10px;
+  margin: 0;
+  font-size: 11px;
+}
+.child-evidence-summary > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+.child-evidence-summary dt, .child-evidence-actions code { color: var(--muted); }
+.child-evidence-summary dd { margin: 0; overflow-wrap: anywhere; }
+.child-evidence-actions {
+  list-style: decimal inside;
+  padding: 0 12px;
+  margin: 0;
+  font-size: 11px;
+}
+.child-evidence-actions li { padding: 8px 0; border-top: 1px solid var(--border); }
+.child-evidence-actions li > * { margin-left: 7px; overflow-wrap: anywhere; }
+.child-evidence-actions li > div { display: inline-flex; gap: 5px; }
+.child-evidence-actions button[aria-pressed='true'] { text-decoration: underline; }
+.child-evidence-approval {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--warning-bg);
+  font-size: 11px;
+}
+.child-evidence-approval strong, .child-evidence-approval > div { display: flex; align-items: center; gap: 8px; }
+.child-evidence-dialog { padding: 0; color: var(--text); }
+.child-evidence-dialog::backdrop { background: #10182899; }
+
+.background-approval-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-bottom: 1px solid #fedf89;
+  font-size: 12px;
+  font-weight: 600;
+}
+.background-approval-strip > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.background-approval-strip code { overflow: hidden; text-overflow: ellipsis; }
+.background-approval-strip > button { flex: none; }
+.background-approval-dialog {
+  width: min(1120px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 12px 36px #10182833;
+  overflow: hidden;
+}
+.background-approval-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.background-approval-dialog::backdrop { background: #10182899; }
+.background-approval-dialog h3 { margin: 0; font-size: 16px; }
+.background-approval-frame { overflow: auto; background: var(--canvas); text-align: center; }
+.background-approval-image { position: relative; width: fit-content; max-width: 100%; margin: auto; }
+.background-click-point { position:absolute; transform:translate(-50%,-50%); width:12px; height:12px; border:2px solid #fff; border-radius:50%; box-shadow:0 0 0 2px #823500; pointer-events:none; }
+.background-effect-region { position:absolute; box-sizing:border-box; border:2px dashed #fff; outline:1px solid #155b56; pointer-events:none; }
+.background-drag-point {
+  position: absolute; transform: translate(-50%, -50%); padding: 2px 6px;
+  background: #172554; color: white; border: 1px solid white; border-radius: 4px;
+  font-size: 12px; white-space: nowrap; pointer-events: none;
+}
+.background-approval-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: max(96px, calc(100dvh - 200px));
+  height: auto;
+  object-fit: contain;
+  margin: auto;
+}
+.background-approval-frame p { margin: 0; padding: 16px; font-size: 13px; }
+.background-approval-dialog .child-evidence-approval { padding: 12px 18px; font-size: 13px; }
+.background-approval-dialog .child-evidence-approval > div { margin-left: auto; }

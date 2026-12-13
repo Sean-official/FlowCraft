@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flowcraft-desktop"
+version = "0.1.0"
+description = "Visual, resumable workflows for the Windows desktop"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
+    "idna>=3.10,<4",
+    "langgraph>=1,<2",
+    "langgraph-checkpoint-sqlite>=3,<4",
+    "pydantic>=2.12,<3",
+    "Pillow>=10,<13",
+    "uvicorn>=0.34,<1",
+    "pypdf>=7.1.1,<8",
+]
+
+[project.optional-dependencies]
+media = ["imageio-ffmpeg>=0.6,<1", "pocketsphinx>=5,<6"]
+windows = [
+  "pywinauto==0.6.8; sys_platform == 'win32'",
+  "pywin32>=306,<400; sys_platform == 'win32'",
+  "comtypes>=1.4,<2; sys_platform == 'win32'",
+  "psutil>=5.9,<8",
+]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+flowcraft = "agentos.cli:main"
+agentos = "agentos.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentos"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = ["windows: requires an interactive Windows desktop"]

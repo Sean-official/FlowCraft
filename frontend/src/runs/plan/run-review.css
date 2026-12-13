@@ -1,0 +1,31 @@
+.run-review {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-block: 0 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--warning-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.run-review > svg { flex: none; margin-top: 3px; color: var(--warning); }
+.run-review[data-model-failed] { background: var(--danger-bg); }
+.run-review[data-model-failed] > svg { color: var(--danger); }
+.run-review-content { min-width: 0; overflow-wrap: anywhere; }
+.run-review-content h3 { margin: 0; font-size: 14px; }
+.run-review-content p { margin: 6px 0; }
+.run-review-step { font-weight: 600; }
+.run-review-content .run-plan-preview { padding: 6px 8px; border-inline-start: 2px solid var(--warning); }
+.run-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.plan-data-choices { display: grid; min-width: 0; gap: 6px; border: 0; padding: 0; margin: 10px 0; }
+.plan-data-choices legend { font-weight: 600; margin-bottom: 5px; }
+.plan-data-choices label { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; cursor: pointer; }
+.plan-data-choices label:has(:checked) { background: var(--primary-soft); border-color: var(--primary); }
+.plan-data-choices input { margin: 0; accent-color: var(--primary); }
+.step-replan { margin-block: 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.step-replan summary { cursor: pointer; font-weight: 600; color: var(--primary); }
+.step-replan p { margin: 8px 0; font-size: 12px; color: #475467; }
+.step-replan textarea { width: 100%; min-height: 64px; margin-top: 4px; }

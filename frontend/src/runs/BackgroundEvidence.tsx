@@ -1,0 +1,389 @@
+import {useEffect, useRef, useState} from 'react';
+import {Image, Maximize2, ShieldCheck, X} from 'lucide-react';
+import {api, apiBlob, ApiError} from '../shared/api';
+import {resolveRunStep} from './runLabels';
+import type {LiveBackgroundApproval, Run} from './types';
+import './background-evidence.css';
+
+const STAGES = {
+  observe: '观察窗口', reobserve: '重新观察窗口', refresh: '刷新动作前画面', action: '准备或执行动作',
+  before_input: '派发前检查', dispatch: '向窗口发送输入', effect_observation: '读取动作后画面',
+  effect_verification: '核验动作效果', ledger_commit: '保存动作结果',
+};
+const POINTS = {
+  owner: '核对窗口归属', window_selection: '选择任务窗口', window_geometry: '核对窗口位置和尺寸',
+  window_render: '读取窗口画面', hit_test: '定位点击接收窗口', target_rebind: '重新定位动作目标',
+};
+type FailureDiagnostic = {stage: keyof typeof STAGES; point?: keyof typeof POINTS};
+type DispatchReceipt = {messages: {state: 'queued' | 'rejected' | 'unknown' | 'not_attempted'}[]};
+
+function failureLocation({stage, point}: FailureDiagnostic) {
+  return [STAGES[stage], point && POINTS[point]].filter(Boolean).join(' · ');
+}
+
+function queueSummary({messages}: DispatchReceipt) {
+  const queued = messages.filter(message => message.state === 'queued').length;
+  const detail = messages.some(message => message.state === 'rejected') ? '系统拒绝投递'
+    : messages.some(message => message.state === 'unknown') ? '投递结果未明'
+    : queued < messages.length ? '其余消息尚未投递' : '';
+  return [`窗口消息已入队 ${queued}/${messages.length}`, detail].filter(Boolean).join(' · ');
+}
+
+type ChildAction = {
+  id: string;
+  action: string;
+  state: string;
+  backend: string | null;
+  verification: string | null;
+  before_frame_id: string;
+  after_frame_id: string | null;
+  dispatch_receipt?: DispatchReceipt;
+  failure_diagnostic?: FailureDiagnostic;
+};
+type Evidence = {
+  child_run_id: string | null;
+  node_id: string;
+  version: string;
+  state: string;
+  route: {state: string; backend: string; previous_backend: string | null};
+  ledger_state: string | null;
+  latest_frame_id: string | null;
+  actions: ChildAction[];
+  window_admission?: {state: keyof typeof WINDOW_ADMISSION; initial_surface?: 'owned_modal'};
+  capture_status?: 'unavailable' | 'controls_incomplete';
+  artifact_readback?: keyof typeof READBACK;
+  video_observation?: {state: 'unverified'} | {state: 'verified'; frame_id: string; frame_sha256: string; at_ms: number};
+  decision_stop?: keyof typeof DECISION_STOPS;
+  failure_diagnostic?: FailureDiagnostic;
+  cleanup: {confirmed: boolean | null; worker_released: boolean | null; desktop_released: boolean | null;
+    window_released?: boolean; root_process_released?: boolean; job_released?: boolean; launcher_released?: boolean} | null;
+  publication: {
+    state: string;
+    target: string | null;
+    backend: string | null;
+    artifact: {size: number; sha256: string} | null;
+  };
+};
+const STATES: Record<string, string> = {
+  PREPARING: '准备中', RUNNING: '执行中', NEEDS_APPROVAL: '等待界面动作审批', SUCCEEDED: '已完成', FAILED: '失败',
+  VERIFIED: '已核验', UNKNOWN: '结果不明', UNCONFIRMED: '尚未确认', DENIED: '已拒绝', REJECTED: '已拒绝',
+  CONFLICT: '资源冲突', UNSUPPORTED: '能力不可用', CANCELLED: '已取消', BUDGET_EXCEEDED: '预算已用尽',
+  NO_PROGRESS: '未检测到进展', MODEL_UNCONFIRMED: '模型请求未确认',
+  BLOCKED: '已阻断', STOPPED: '已停止', IN_FLIGHT: '动作已登记', CLEAR: '无未确认动作', NOT_STARTED: '未启动',
+  PUBLISHED: '已发布', WAITING_APPROVAL: '等待覆盖审批', NOT_PUBLISHED: '尚未发布',
+};
+const ACTIONS: Record<string, string> = {click: '点击', open: '打开', press_key: '按键', type_text: '输入文本', scroll: '滚动',
+  drag: '拖拽', key_combo: '组合快捷键'};
+const SHORTCUTS = {select_all: '全选', undo: '撤销'};
+const DIRECTIONS = {up: '上', down: '下', left: '左', right: '右'};
+const BACKENDS: Record<string, string> = {background_cu: '后台 CU', local_chart: '专用图表'};
+const LIVE = ['QUEUED', 'RUNNING', 'CANCELLING'];
+const WINDOW_ADMISSION = {
+  OBSERVING: '正在核对', MATCHED: '正在核对', CONFIRMED: '已确认',
+  NO_VISIBLE_WINDOW: '后台未出现可用窗口', TASK_DOCUMENT_UNCONFIRMED: '未能确认已打开任务材料',
+  AMBIGUOUS_TASK_WINDOWS: '发现多个匹配窗口', TASK_WINDOW_BLOCKED: '受到其他窗口阻挡',
+  STARTUP_MODAL_BLOCKED: '启动对话框阻挡，尚未确认任务文档',
+  STARTUP_DIALOG_VISIBLE: '应用显示了对话框，尚未确认任务文档',
+  WINDOWS_CHANGING: '窗口状态仍在变化', OBSERVATION_TIMEOUT: '核对超时', OBSERVATION_INTERRUPTED: '核对中断',
+};
+const READBACK = {
+  verified: '已核对关闭前后的暂存文件', not_observed: '尚未发现暂存文件', writing: '暂存文件仍在写入',
+  invalid_format: '暂存文件未通过格式核验', changed_after_close: '关闭应用后文件发生变化',
+  cleanup_unconfirmed: '等待核对应用回收', unconfirmed: '尚未确认暂存文件',
+};
+const DECISION_STOPS = {
+  local_file_dialog: '系统文件对话框可能显示个人目录，本帧留在本机；尚未核实可用的本地保存操作',
+  invalid_model_action: '视觉模型返回的动作与当前帧或可用操作不符，本步未发出输入',
+  click_target_unavailable: '模型提供了窗内坐标，宿主未在该处观察到可核验的点击目标，本步在派发前停止',
+  repeated_control_query: '同一帧上重复了相同的控件查询，执行已停止，本次查询未发出输入',
+  unverified_frame: '宿主未能核实窗口控件，本帧未发送给视觉模型',
+  target_unavailable: '执行 Agent 未定位到任务目标',
+  method_unavailable: '执行 Agent 未找到可用操作',
+  evidence_insufficient: '执行 Agent 尚未取得完成任务的证据',
+  repeated_unavailable_method: '执行 Agent 在相同控件状态下再次选择了宿主已拒绝的方法，两次均未发出输入',
+};
+
+function useEvidence(endpoint: string, live: boolean, runStatus: string, approval: string | undefined) {
+  const [result, setResult] = useState<{endpoint: string; evidence: Evidence | null; unavailable?: boolean} | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        const evidence = await api<Evidence>(endpoint, undefined, controller.signal);
+        if (!controller.signal.aborted) setResult({endpoint, evidence});
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({endpoint, evidence: null, unavailable: !(error instanceof ApiError && error.status === 404)});
+      } finally {
+        if (live && !controller.signal.aborted) timer = setTimeout(() => void read(), 700);
+      }
+    };
+    void read();
+    return () => {controller.abort(); clearTimeout(timer);};
+  }, [endpoint, live, runStatus, approval]);
+  return result?.endpoint === endpoint ? result : null;
+}
+
+function useFrame(endpoint: string, frameId: string | null, retry = false, expectedHash?: string) {
+  const path = frameId ? `${endpoint}/frames/${encodeURIComponent(frameId)}` : '';
+  const [result, setResult] = useState<{path: string; expectedHash?: string; url: string | null; mismatch?: boolean} | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        const blob = await apiBlob(path, controller.signal);
+        if (expectedHash !== undefined) {
+          const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+          const actual = Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2,'0')).join('');
+          if (actual !== expectedHash) {
+            if (!controller.signal.aborted) setResult({path, expectedHash, url: null, mismatch: true});
+            return;
+          }
+        }
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setResult({path, expectedHash, url: objectUrl});
+      } catch {
+        if (controller.signal.aborted) return;
+        setResult({path, expectedHash, url: null});
+        if (retry) timer = setTimeout(() => void read(), 700);
+      }
+    };
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path, retry, expectedHash]);
+  return result?.path === path && result.expectedHash === expectedHash ? result : null;
+}
+
+function ActionDecision({runId, approval, frameVisible}: {runId: string; approval: LiveBackgroundApproval; frameVisible: boolean}) {
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [error, setError] = useState('');
+  const choices = useRef<Partial<Record<'allow' | 'deny', string>>>({});
+  const {action, key, shortcut, x, y, characters, mode, direction, amount} = approval.action;
+  const sharing = action === 'share_frame';
+  const path = approval.pointer_path;
+  const points = path ? `从 (${path.start.join(', ')}) 到 (${path.end.join(', ')})`
+    : x !== undefined && y !== undefined ? `坐标 (${x}, ${y})` : '';
+  const details = [key, shortcut && SHORTCUTS[shortcut], points,
+    typeof characters === 'number' ? `${mode === 'replace' ? '替换为' : '输入'} ${characters} 个字符` : '',
+    direction ? `向${DIRECTIONS[direction]}滚动 ${amount ?? 1} 格` : ''].filter(Boolean).join(' · ');
+  const answer = async (allowed: boolean) => {
+    const choice = allowed ? 'allow' : 'deny';
+    const decisionId = choices.current[choice] ??= crypto.randomUUID();
+    setState('sending');
+    setError('');
+    try {
+      await api(`runs/${runId}/background/approval`, {
+        version: approval.version, node_id: approval.node_id, child_run_id: approval.child_run_id,
+        action_digest: approval.action_digest, allowed, decision_id: decisionId,
+      });
+      setState('sent');
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : '提交决定失败');
+      setState('idle');
+    }
+  };
+  return <div className="child-evidence-approval" aria-label={sharing ? '截图外发审批' : '界面动作审批'}>
+    <strong><ShieldCheck size={14}/>{sharing ? '确认画面仅含获准的任务材料后，才可发送给视觉模型。' : `界面动作待审批 · ${approval.action.mouse_button === 'right' ? '右键点击' : ACTIONS[action] || '操作'}${details ? ` · ${details}` : ''}`}</strong>
+    <div>
+      <button className="button secondary" disabled={state !== 'idle'} onClick={() => void answer(false)}>{sharing ? '拒绝发送' : '拒绝此界面动作'}</button>
+      <button className="button dark" disabled={state !== 'idle' || !frameVisible} onClick={() => void answer(true)}>{sharing ? '允许发送此帧' : '批准此界面动作'}</button>
+    </div>
+    {state === 'sent' && <span role="status">决定已提交</span>}
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
+const activeApproval = (run: Run) => run.status === 'RUNNING' && run.live_approval?.version === run.version
+  && run.workflow?.nodes.some(node => node.id === run.live_approval?.node_id && node.tool === 'app.background_artifact')
+  ? run.live_approval : undefined;
+
+function ApprovalReview({run, approval}: {run: Run; approval: LiveBackgroundApproval}) {
+  const endpoint = `runs/${encodeURIComponent(run.run_id)}/background-evidence/${encodeURIComponent(approval.node_id)}`;
+  const result = useEvidence(endpoint, true, run.status, approval.action_digest);
+  const sharing = approval.action.action === 'share_frame';
+  const image = useFrame(endpoint, approval.frame_id, true, sharing ? approval.action.frame_sha256 ?? '' : undefined);
+  const [loaded, setLoaded] = useState('');
+  const [dimensions, setDimensions] = useState<[number,number]>([0,0]);
+  const [decodeFailed, setDecodeFailed] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const evidence = result?.evidence;
+  const bound = evidence?.version === run.version && evidence.child_run_id === approval.child_run_id;
+  const frameVisible = bound && Boolean(image?.url && loaded === image.url);
+  const path = approval.pointer_path;
+  const title = sharing ? '核对发送给视觉模型的截图' : '审批后台界面动作';
+  const step=resolveRunStep(run,approval.node_id)?.label||'后台应用操作';
+  const {x,y,effect_region:region} = approval.action;
+
+  return <div className="background-approval-strip" role="region" aria-label="待审批操作">
+    <span role="status"><ShieldCheck size={16}/> {sharing ? '截图外发待确认' : '界面动作待审批'} · {step}</span>
+    <button className="button primary" type="button" onClick={() => dialog.current?.showModal()}>查看截图并审批</button>
+    <dialog className="background-approval-dialog" ref={dialog} aria-label={title}>
+      <div className="preview-dialog-heading">
+        <div><h3>{title}</h3><p>{step}</p></div>
+        <button className="icon-button" type="button" aria-label="稍后处理界面审批" onClick={() => dialog.current?.close()}><X size={20}/></button>
+      </div>
+      <div className="background-approval-frame">
+        {image?.url && <div className="background-approval-image">
+          <img src={image.url} alt={sharing ? '待发送的后台窗口截图' : '待审批动作的后台窗口截图'} onLoad={event => {
+            setDimensions([event.currentTarget.naturalWidth,event.currentTarget.naturalHeight]); setLoaded(image.url || '');
+          }}
+            onError={() => {setLoaded('');setDecodeFailed(true);}}/>
+          {frameVisible && path && ([['起点', path.start], ['终点', path.end]] as const).map(([label, [x, y]]) =>
+            <span key={label} className="background-drag-point" style={{left: `${100 * x / path.width}%`, top: `${100 * y / path.height}%`}}>
+              {label}
+            </span>)}
+          {frameVisible && dimensions[0] > 0 && approval.action.action === 'click' && x !== undefined && y !== undefined &&
+            <span className="background-click-point" aria-label="点击位置" style={{left:`${100*x/dimensions[0]}%`,top:`${100*y/dimensions[1]}%`}}/>}
+          {frameVisible && dimensions[0] > 0 && region && <span className="background-effect-region" aria-label="预期变化区域" style={{
+            left:`${100*region[0]/dimensions[0]}%`,top:`${100*region[1]/dimensions[1]}%`,
+            width:`${100*region[2]/dimensions[0]}%`,height:`${100*region[3]/dimensions[1]}%`}}/>}
+        </div>}
+        {!frameVisible && <p role="status">{image?.mismatch ? '返回的截图与外发请求不一致，请拒绝发送。' : decodeFailed ? '审批截图无法显示。' : image?.url === null
+          ? '审批截图暂不可用，正在重新获取。' : '正在核对审批截图…'}</p>}
+      </div>
+      <details className="child-evidence-details"><summary>技术详情</summary>
+        <p>执行步骤 <code>{approval.node_id}</code> · 截图标识 <code>{approval.frame_id}</code></p>
+      </details>
+      <ActionDecision runId={run.run_id} approval={approval} frameVisible={frameVisible}/>
+    </dialog>
+  </div>;
+}
+
+export function BackgroundApproval({run}: {run: Run}) {
+  const approval = activeApproval(run);
+  return approval ? <ApprovalReview key={`${run.run_id}:${approval.child_run_id}:${approval.action_digest}`} run={run} approval={approval}/> : null;
+}
+
+function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
+  const endpoint = `runs/${encodeURIComponent(run.run_id)}/background-evidence/${encodeURIComponent(nodeId)}`;
+  const live = LIVE.includes(run.status);
+  const result = useEvidence(endpoint, live, run.status, run.live_approval?.action_digest);
+  const evidence = result?.evidence?.version === run.version ? result.evidence : null;
+  const [choice, chooseFrame] = useState<string | null>(null);
+  const frameId = choice || evidence?.latest_frame_id || null;
+  const historical = !!choice && choice !== evidence?.latest_frame_id;
+  const video = evidence?.video_observation;
+  const expectedHash = video?.state === 'verified' && video.frame_id === frameId ? video.frame_sha256 : undefined;
+  const image = useFrame(endpoint, frameId, false, expectedHash);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const caption = '后台窗口截图';
+  const heading = evidence && !evidence.child_run_id ? '产物执行' : '后台窗口';
+  const admissionState = evidence?.window_admission?.state;
+  const checkingWindow = admissionState === 'OBSERVING' || admissionState === 'MATCHED';
+  const confirmedWindow = admissionState === 'CONFIRMED';
+  const admittedWithDialog = confirmedWindow && evidence?.window_admission?.initial_surface === 'owned_modal';
+  const windowStatus = admissionState && Object.hasOwn(WINDOW_ADMISSION, admissionState)
+    ? checkingWindow && !live ? '尚未确认' : WINDOW_ADMISSION[admissionState] : null;
+  const cleanup = evidence?.cleanup;
+  const resources = cleanup ? ([
+    ['应用窗口', cleanup.window_released], ['应用主进程', cleanup.root_process_released], ['任务进程组', cleanup.job_released],
+    ['启动器', cleanup.launcher_released],
+    ['工作进程', cleanup.worker_released], ['私有桌面', cleanup.desktop_released],
+  ] as const).filter(([, released]) => released !== undefined) : [];
+  const outstanding = resources.filter(([, released]) => released === false).map(([label]) => label);
+  const resourceState = (confirmed?: boolean | null) => confirmed == null ? '待确认' : confirmed ? '已确认' : '未确认';
+  const incompleteCleanup = cleanup?.confirmed === false || outstanding.length > 0;
+  const publication = evidence?.publication;
+  const terminalReadback = publication?.target === null;
+  const publicationState = publication && !terminalReadback && (publication.state !== 'NOT_PUBLISHED' || publication.artifact) ? publication.state : null;
+
+  return <section className="desktop-preview child-evidence" data-testid="background-evidence" aria-label={heading}>
+    <div className="desktop-preview-heading">
+      <div><Image size={15}/><strong>{heading}</strong><span>{resolveRunStep(run,nodeId)?.label||'后台应用操作'}</span></div>
+      <div>
+        {evidence && <span className="child-evidence-state" data-state={evidence.state} role="status">
+          {video && evidence.state === 'SUCCEEDED' ? '窗口操作已结束' : STATES[evidence.state] || evidence.state}
+        </span>}
+        {image?.url && <button className="preview-expand" type="button" onClick={() => dialog.current?.showModal()}>
+          <Maximize2 size={13}/>查看后台截图
+        </button>}
+      </div>
+    </div>
+    {frameId && <>
+      {image?.url ? <>
+        <button className="desktop-preview-image" aria-label={`放大${caption}`} onClick={() => dialog.current?.showModal()}>
+          <img src={image.url} alt={caption} data-testid="background-evidence-image"/>
+          <span><Maximize2 size={13}/>放大截图</span>
+        </button>
+        <dialog ref={dialog} className="preview-dialog child-evidence-dialog" aria-label={caption}>
+          <div className="preview-dialog-heading"><h3>{caption}</h3><button className="icon-button" aria-label="关闭后台截图" onClick={() => dialog.current?.close()}><X size={20}/></button></div>
+          <img src={image.url} alt={caption}/>
+        </dialog>
+      </> : <div className="desktop-preview-placeholder" role="status">{image?.mismatch ? '返回的截图与已核验帧的指纹不一致。' : image ? '后台窗口截图暂不可用。' : '正在载入后台窗口截图…'}</div>}
+      <div className="desktop-preview-caption"><span>{historical ? '动作历史截图' : '最近截图'}</span>
+        {historical && evidence?.latest_frame_id && <button className="preview-expand" onClick={() => chooseFrame(null)}>查看最近截图</button>}
+      </div>
+    </>}
+    {evidence ? <>
+      <div className="child-evidence-outcome" role="status">
+        {video && (image?.mismatch ? <span data-state="UNCONFIRMED">核验帧发生变化，视频内容需重新核对</span> : video.state === 'verified' ? <span data-state="VERIFIED">
+            指定窗口帧的视频内容已核验（源视频 {video.at_ms / 1000} 秒）
+            <button className="preview-expand" onClick={() => chooseFrame(video.frame_id)}>查看核验帧</button>
+          </span> : <span data-state="UNCONFIRMED">
+            {evidence.latest_frame_id ? '窗口已取得，视频内容尚未核验' : confirmedWindow ? '已识别任务窗口，尚未取得窗口截图' : live ? '等待取得任务窗口，视频内容尚未核验' : '未取得任务窗口，视频内容尚未核验'}
+          </span>)}
+        {windowStatus && (!confirmedWindow || !frameId) && <span data-state={confirmedWindow || checkingWindow && live ? undefined : 'UNCONFIRMED'}>
+          任务窗口 · {windowStatus}
+        </span>}
+        {publicationState && <span data-state={publicationState}>产物发布 · {STATES[publicationState] || publicationState}</span>}
+        {terminalReadback && publication?.artifact && <span data-state="VERIFIED">终态读回 · 已核验</span>}
+        {evidence.ledger_state === 'UNKNOWN' && <span data-state="UNKNOWN">有动作效果待核对</span>}
+        {evidence.capture_status === 'unavailable' && <span data-state="UNCONFIRMED">未能从已绑定窗口取得有效画面</span>}
+        {evidence.capture_status === 'controls_incomplete' && <span data-state="UNCONFIRMED">已取得本地画面，窗口控件读取不完整</span>}
+        {evidence.decision_stop && <span data-state="UNCONFIRMED">{DECISION_STOPS[evidence.decision_stop]}</span>}
+        {evidence.failure_diagnostic && <span data-state="UNCONFIRMED">停止位置 · {failureLocation(evidence.failure_diagnostic)}</span>}
+        {evidence.artifact_readback && evidence.artifact_readback !== 'verified' &&
+          <span data-state="UNCONFIRMED">{READBACK[evidence.artifact_readback]}</span>}
+        {incompleteCleanup && <span data-state="UNCONFIRMED">资源回收待核对{outstanding.length > 0 && ` · ${outstanding.join('、')}`}</span>}
+      </div>
+      <details className="child-evidence-details">
+        <summary>证据与动作记录</summary>
+        <dl className="child-evidence-summary">
+          <div><dt>执行步骤</dt><dd><code>{nodeId}</code></dd></div>
+          {evidence.child_run_id && <div><dt>子运行</dt><dd><code>{evidence.child_run_id}</code></dd></div>}
+          {frameId && <div><dt>截图 ID</dt><dd><code>{frameId}</code></dd></div>}
+          <div><dt>执行路线</dt><dd>{evidence.route.previous_backend && <>{BACKENDS[evidence.route.previous_backend] || evidence.route.previous_backend} → </>}{BACKENDS[evidence.route.backend] || evidence.route.backend} · {STATES[evidence.route.state] || evidence.route.state}</dd></div>
+          {evidence.ledger_state && <div><dt>动作账本</dt><dd>{STATES[evidence.ledger_state]}</dd></div>}
+          {windowStatus && <div><dt>任务窗口</dt><dd>{windowStatus}</dd></div>}
+          {admittedWithDialog && <div><dt>初始画面</dt><dd>任务窗口所属的对话框</dd></div>}
+          {evidence.artifact_readback && <div><dt>暂存文件核验</dt><dd>{READBACK[evidence.artifact_readback]}</dd></div>}
+          {cleanup && <div><dt>资源回收</dt><dd>应用清理 {resourceState(cleanup.confirmed)}
+            {resources.map(([label, released]) => ` · ${label} ${resourceState(released)}`).join('')}
+          </dd></div>}
+          {!terminalReadback && <div><dt>产物发布</dt><dd>{STATES[evidence.publication.state]} · <code>{evidence.publication.target}</code>{evidence.publication.backend && <> · <code>{evidence.publication.backend}</code></>}</dd></div>}
+          {evidence.publication.artifact && <div><dt>{terminalReadback ? '终态核验记录' : '产物核验'}</dt><dd>已核验 · {evidence.publication.artifact.size} B · <code title={evidence.publication.artifact.sha256}>{evidence.publication.artifact.sha256.slice(0, 12)}…</code></dd></div>}
+        </dl>
+        {!!evidence.actions.length && <ol className="child-evidence-actions" aria-label="后台动作记录">
+          {evidence.actions.map(action => <li key={action.id}>
+            <strong>{ACTIONS[action.action]}</strong><span>{STATES[action.state]}</span>
+            <code title={action.id}>{action.id.slice(0, 8)}</code>
+            {action.backend && <code>{action.backend}</code>}
+            {action.dispatch_receipt && <span>{queueSummary(action.dispatch_receipt)}</span>}
+            {action.failure_diagnostic && <span>停止位置 · {failureLocation(action.failure_diagnostic)}</span>}
+            {action.verification === 'list_navigation_verified' ? <span>已核验进入目标</span> : action.verification && <code>{action.verification}</code>}
+            <div>
+              <button className="preview-expand" aria-pressed={frameId === action.before_frame_id} onClick={() => chooseFrame(action.before_frame_id)}>动作前</button>
+              {action.after_frame_id && <button className="preview-expand" aria-pressed={frameId === action.after_frame_id} onClick={() => chooseFrame(action.after_frame_id)}>动作后</button>}
+            </div>
+          </li>)}
+        </ol>}
+      </details>
+    </> : <p className="desktop-preview-caption" role="status">{result?.unavailable ? '子运行证据暂不可校验。' : live ? '等待子运行证据。' : '此节点暂无子运行证据。'}</p>}
+  </section>;
+}
+
+export default function BackgroundEvidence({run, nodeId}: {run: Run; nodeId?: string}) {
+  const nodes = run.workflow?.nodes.filter(node => node.tool === 'app.background_artifact') || [];
+  const approval = activeApproval(run);
+  const node = nodes.find(item => item.id === approval?.node_id) || nodes.find(item => item.id === nodeId)
+    || nodes.find(item => !['PENDING', 'BLOCKED', 'QUEUED'].includes(run.nodes[item.id])) || nodes[0];
+  return node ? <NodeEvidence key={`${run.run_id}:${node.id}`} run={run} nodeId={node.id}/> : null;
+}

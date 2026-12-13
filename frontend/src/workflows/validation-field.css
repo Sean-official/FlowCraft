@@ -1,0 +1,25 @@
+.validation-field-message {
+  display: block;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+:is(.purpose-settings, .workflow-deliverables) :is(input, textarea, select)[data-problem-focus] {
+  border-color: var(--danger) !important;
+}
+
+[data-validation-section-error] {
+  box-shadow: 0 0 0 1px var(--danger);
+  border-radius: 6px;
+}
+
+[data-validation-section-error]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.workflow-deliverable-toolbar > .validation-field-message {
+  padding: 0 8px 6px;
+}

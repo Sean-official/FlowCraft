@@ -1,0 +1,79 @@
+.browser-history {
+  margin: 10px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.browser-history summary {
+  cursor: pointer;
+  padding: 9px 10px;
+}
+
+.browser-history summary::marker { color: var(--primary); }
+.browser-history summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.browser-history > summary { font-weight: 600; }
+.browser-history > summary > span { display: block; margin: 4px 0 0 14px; color: var(--muted); font-weight: 400; }
+.browser-history-content { padding: 0 8px 8px; }
+.browser-history-content > ol, .browser-history-controls > ul { list-style: none; padding: 0; margin: 0; }
+.browser-history-content > p { margin: 4px; color: var(--muted); }
+.browser-history-content > .browser-history-error { color: var(--danger); }
+.browser-history-content > button { margin-top: 6px; }
+
+.browser-history-turn { border-top: 1px solid var(--border); }
+.browser-history-turn summary { padding-inline: 4px; }
+.browser-history-turn-heading { display: inline-flex; max-width: calc(100% - 18px); flex-wrap: wrap; align-items: baseline; gap: 5px 8px; }
+.browser-history-status { background: var(--primary-soft); color: var(--primary); border-radius: 4px; padding: 2px 5px; font-size: 11px; }
+.browser-history-status:is([data-status='failed'], [data-status='stopped']) { background: var(--danger-bg); color: var(--danger); }
+.browser-history-status:is([data-status='pending'], [data-status='unknown']) { background: var(--warning-bg); color: var(--warning); }
+.browser-history-status[data-status='no_action'] { background: var(--panel); color: var(--muted); }
+.browser-history-turn-body { padding: 0 5px 8px; }
+.browser-history-turn-time { margin: 0 0 6px; color: var(--muted); }
+.browser-history-fields { margin: 0; }
+.browser-history-fields > div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 3px 5px; margin: 5px 0; }
+.browser-history-fields dt, .browser-history-url { color: var(--muted); }
+.browser-history-fields dd { margin: 0; }
+.browser-history-url { display: block; overflow-wrap: anywhere; }
+
+.browser-history-controls { background: var(--panel); border: 1px solid var(--border); margin: 9px 0; border-radius: 5px; }
+.browser-history-controls summary { padding: 7px; }
+.browser-history-controls li { padding: 6px 7px; border-top: 1px solid var(--border); }
+.browser-history-controls li[data-selected='true'] { background: var(--primary-soft); box-shadow: inset 2px 0 var(--primary); }
+.browser-history-controls p { margin: 0; padding: 6px 7px; }
+
+.browser-history-turn figure { margin: 10px 0 0; }
+.browser-history-turn figure > p { color: var(--muted); margin: 4px 0; }
+.browser-history-turn figcaption { margin-bottom: 4px; font-weight: 600; }
+.browser-history-thumbnail {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.browser-history-thumbnail > span:last-child { display: flex; justify-content: center; align-items: center; gap: 5px; padding: 5px; }
+.browser-history-picture { display: block; position: relative; width: fit-content; max-width: 100%; margin-inline: auto; }
+.browser-history-picture img { display: block; max-width: 100%; height: auto; }
+.browser-history-target { position: absolute; border: 2px solid #e52629; box-shadow: 0 0 0 1px #fff; pointer-events: none; }
+
+.browser-history-dialog {
+  width: min(1120px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.browser-history-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.browser-history-dialog::backdrop { background: #10182899; }
+.browser-history-dialog .preview-dialog-heading p { overflow-wrap: anywhere; }
+.browser-history-full-image { overflow: auto; padding: 8px; background: var(--canvas); }

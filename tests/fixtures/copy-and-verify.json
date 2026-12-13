@@ -1,0 +1,17 @@
+{
+  "schema_version": 3,
+  "name": "检查、复制与校验文件",
+  "nodes": [
+    {"id": "inspect", "tool": "file.inspect", "inputs": {"path": "source.txt"}},
+    {"id": "copy", "tool": "file.copy", "inputs": {
+      "source": {"node": "inspect", "output": "path"},
+      "target": "archive.txt",
+      "expected_sha256": {"node": "inspect", "output": "sha256"}
+    }},
+    {"id": "verify", "tool": "file.verify", "inputs": {
+      "path": {"node": "copy", "output": "path"},
+      "expected_sha256": {"node": "inspect", "output": "sha256"}
+    }}
+  ],
+  "edges": [{"source": "inspect", "target": "copy"}, {"source": "copy", "target": "verify"}]
+}

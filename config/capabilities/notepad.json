@@ -1,0 +1,28 @@
+{
+  "application": "Microsoft Windows Notepad",
+  "tested_version": "11.2609.11.0",
+  "platform": "Windows",
+  "status": "read_and_generated_text_save_verified",
+  "capabilities": {
+    "save_generated_text_isolated": {
+      "workflow_tool": "app.save_text",
+      "backend": "isolated-notepad",
+      "run_option": "execution=background",
+      "adapter": "owned RichEdit messages and UIA Save Invoke on a private Win32 Desktop",
+      "max_input_bytes": 8192,
+      "scope": "new task staging documents; never reuse a pre-existing Notepad process",
+      "visibility": "Web progress and run-owned stage PNGs only; no foreground overlay",
+      "publication": "common durable action ledger and one-use approval before any overwrite",
+      "cleanup": "cooperative stop, close only the owned document, release private Desktop; never terminate Notepad"
+    }
+  },
+  "unsupported": [
+    "arbitrary_user_documents",
+    "arbitrary_keyboard",
+    "coordinates",
+    "bulk_commands",
+    "direct_COM_save",
+    "unregistered_background_save_API"
+  ],
+  "lifecycle": "Background execution only. Reject existing Notepad process identities; close only the owned private task window. Never terminate personal Notepad sessions."
+}
