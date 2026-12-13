@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agentos.workflows.replanning.operation_plan import (
+from flowcraft.workflows.replanning.operation_plan import (
     OperationPlan, PlanRejected, PlannedStep, verify_operation_plan,
 )
 

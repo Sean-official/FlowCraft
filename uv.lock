@@ -203,7 +203,7 @@ wheels = [
 ]
 
 [[package]]
-name = "flowcraft-desktop"
+name = "flowcraft"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

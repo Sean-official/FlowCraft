@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from agentos.computer.installed_apps import AppDiscoveryError
-from agentos.workflows.definition import CONTENT_PROCESS
-from agentos.workflows.purpose.catalog import PlanningCatalog
-from agentos.workflows.purpose.definition import (
+from flowcraft.computer.installed_apps import AppDiscoveryError
+from flowcraft.workflows.definition import CONTENT_PROCESS
+from flowcraft.workflows.purpose.catalog import PlanningCatalog
+from flowcraft.workflows.purpose.definition import (
     AUTHORED_WORKFLOW_VERSION, PurposeWorkflowInvalid, compile_purpose, validate_purpose_editor,
 )
-from agentos.workflows.purpose.planning import purpose_operations, suggest_purpose_draft, suggest_purpose_steps
+from flowcraft.workflows.purpose.planning import purpose_operations, suggest_purpose_draft, suggest_purpose_steps
 
 
 class ReplyGateway:

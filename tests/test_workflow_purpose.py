@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentos.execution.file_policy import FilePolicy, fingerprint
-from agentos.workflows.definition import NodeSpec, WorkflowInvalid, validate_workflow
-from agentos.workflows.purpose.definition import (
+from flowcraft.execution.file_policy import FilePolicy, fingerprint
+from flowcraft.workflows.definition import NodeSpec, WorkflowInvalid, validate_workflow
+from flowcraft.workflows.purpose.definition import (
     PurposeWorkflowInvalid, compile_purpose, purpose_contract, purpose_needs_review,
     validate_candidate_subflow, validate_purpose_editor, validate_subflow,
 )
-from agentos.workflows.runner import run_workflow
+from flowcraft.workflows.runner import run_workflow
 
 
 def output(node, port='path'):
@@ -138,10 +138,10 @@ def test_managed_output_is_verified_and_passes_to_the_next_step(tmp_path):
     report, directory = run_workflow(workflow, workspace, tmp_path / 'runs')
     assert report['status'] == 'SUCCEEDED'
     actual = Path(report['purpose_progress']['prepare']['outputs']['result'])
-    assert actual.is_relative_to(workspace / '.agentos-artifacts' / directory.name)
+    assert actual.is_relative_to(workspace / '.flowcraft-artifacts' / directory.name)
     assert actual.read_text(encoding='utf-8') == body
     assert report['outputs']['verify']['sha256'] == report['outputs']['prepare__write']['sha256'] == fingerprint(actual)
-    assert [entry.name for entry in workspace.iterdir()] == ['.agentos-artifacts']
+    assert [entry.name for entry in workspace.iterdir()] == ['.flowcraft-artifacts']
 
 
 def test_managed_fixed_target_keeps_literal_path_admission(tmp_path):
@@ -149,7 +149,7 @@ def test_managed_fixed_target_keeps_literal_path_admission(tmp_path):
     steps = [{'id': 'write', 'tool': 'text.write', 'inputs': {'body': '内容'}}]
     value = document(steps)
     validate_workflow(compile_purpose(value).execution, policy, allow_content=True)
-    steps[0]['inputs']['target'] = '.agentos-artifacts/custom.txt'
+    steps[0]['inputs']['target'] = '.flowcraft-artifacts/custom.txt'
     with pytest.raises(WorkflowInvalid, match='internal artifact paths'):
         validate_workflow(compile_purpose(value).execution, policy, allow_content=True)
 

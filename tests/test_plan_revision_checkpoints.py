@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from agentos.artifacts.data_transform import read_data_table
-from agentos.workflows.purpose.definition import validate_purpose_editor
-from agentos.workflows import runner
-from agentos.workflows.replanning.table_routes import MERGE_ALL
-from agentos.workflows.definition import WorkflowInvalid
+from flowcraft.artifacts.data_transform import read_data_table
+from flowcraft.workflows.purpose.definition import validate_purpose_editor
+from flowcraft.workflows import runner
+from flowcraft.workflows.replanning.table_routes import MERGE_ALL
+from flowcraft.workflows.definition import WorkflowInvalid
 
 
 def export_workflow(root, data, *, independent=False):

@@ -8,6 +8,9 @@
 *.pfx
 AccessKey*.csv
 .runtime/
+.flowcraft-artifacts/
+.flowcraft-trash/
+.flowcraft-*.tmp
 .cache/
 *.sqlite*
 *.db

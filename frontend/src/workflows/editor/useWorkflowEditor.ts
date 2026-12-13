@@ -279,7 +279,7 @@ export function useWorkflowEditor(){
     const sequence=++reads.issued;
     const previousPreview=reads.preview;
     const result=await api<Run & {preview_cursor?:string;preview_unchanged?:boolean}>(
-      'runs/'+encodeURIComponent(id),undefined,signal,{'X-AgentOS-Preview-Cursor':previousPreview?.cursor??'initial'});
+      'runs/'+encodeURIComponent(id),undefined,signal,{'X-FlowCraft-Preview-Cursor':previousPreview?.cursor??'initial'});
     if(result.preview_unchanged)result.desktop_preview=previousPreview?.cursor===result.preview_cursor?previousPreview?.frame:null;
     if(!signal?.aborted&&sequence>reads.applied){
       reads.applied=sequence;
@@ -809,7 +809,7 @@ export function useWorkflowEditor(){
     await continueRun(run.run_id,'resume',{...binding,request_id:request.requestId},true);
   };
   const save=()=>{
-    const filename=files.session.current.file?.filename||'agentos-workflow.workflow.json';
+    const filename=files.session.current.file?.filename||'flowcraft-workflow.workflow.json';
     const value={workflow:editableWorkflow(),layout:editorLayout(),filename};
     const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
     const download=document.createElement('a');download.href=url;download.download=filename;download.click();URL.revokeObjectURL(url);

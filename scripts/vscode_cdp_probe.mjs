@@ -8,8 +8,8 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const METHODS = new Set(['DOM.getDocument', 'DOM.querySelector', 'DOM.getBoxModel', 'DOM.getOuterHTML',
   'Accessibility.getFullAXTree', 'Page.captureScreenshot', 'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ASCII = 'agentos vscode 123';
-const EDITED = 'agentos vscode 12';
+const ASCII = 'flowcraft vscode 123';
+const EDITED = 'flowcraft vscode 12';
 const UNICODE = ' 中文🙂';
 export const EXPECTED = EDITED + UNICODE;
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -56,7 +56,7 @@ export async function createControlGuard(request, { now = Date.now, isAlive = ow
   const owner = metadata?.owner;
   if (!owner || !Number.isInteger(owner.pid) || owner.pid <= 0 || !Number.isFinite(owner.created) || owner.created <= 0
       || metadata.document !== request.file || metadata.method !== 'cdp'
-      || typeof metadata.desktop !== 'string' || !/^AgentOS-[0-9a-f]{32}$/.test(metadata.desktop)) fail('ControlUnavailable');
+      || typeof metadata.desktop !== 'string' || !/^FlowCraft-[0-9a-f]{32}$/.test(metadata.desktop)) fail('ControlUnavailable');
   const frozenOwner = { pid: owner.pid, created: owner.created };
   async function stopped() {
     try { await lstat(path.join(request.directory, 'stop.flag')); fail('Cancelled'); }
@@ -91,7 +91,7 @@ export async function validateRequest(request) {
   const directory = path.resolve(request.directory), file = path.resolve(request.file);
   if (directory !== request.directory || file !== request.file || !UUID.test(path.basename(directory))
       || path.dirname(directory) !== path.join(ROOT, '.runtime', 'vscode-cu')
-      || file !== path.join(directory, 'workspace', `AgentOS-VSCode-${request.token}.txt`)) fail('UnsafePath');
+      || file !== path.join(directory, 'workspace', `FlowCraft-VSCode-${request.token}.txt`)) fail('UnsafePath');
   for (let item = directory; ; item = path.dirname(item)) {
     await notLink(item);
     if (item === ROOT) break;

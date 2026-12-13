@@ -12,4 +12,4 @@ export function workspacePathAfterChange(path:string,change:WorkspaceEntryChange
   if(path!==change.path&&!path.startsWith(change.path+'/'))return path;
   return change.new_path===null?null:change.new_path+path.slice(change.path.length);
 }
-export const workspaceDragType='application/x-agentos-workspace-file';
+export const workspaceDragType='application/x-flowcraft-workspace-file';

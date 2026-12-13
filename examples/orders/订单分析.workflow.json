@@ -1,0 +1,187 @@
+{
+  "filename": "订单分析.workflow.json",
+  "layout": {
+    "positions": {
+      "orders": {
+        "x": 0,
+        "y": 281
+      },
+      "pending": {
+        "x": 335,
+        "y": 0
+      },
+      "regions": {
+        "x": 335,
+        "y": 278
+      },
+      "products": {
+        "x": 335,
+        "y": 488
+      },
+      "shipments": {
+        "x": 666,
+        "y": 0
+      },
+      "chart": {
+        "x": 666,
+        "y": 278
+      },
+      "summary": {
+        "x": 666,
+        "y": 488
+      }
+    },
+    "viewport": null
+  },
+  "workflow": {
+    "schema_version": 5,
+    "name": "订单分析",
+    "nodes": [
+      {
+        "id": "orders",
+        "name": "读取销售订单",
+        "tool": "file.inspect",
+        "inputs": {
+          "path": "销售订单.csv"
+        }
+      },
+      {
+        "id": "pending",
+        "name": "筛选待发货订单",
+        "tool": "data.transform",
+        "inputs": {
+          "rules": "{\"where\":[{\"column\":\"发货状态\",\"op\":\"eq\",\"value\":\"待发货\"}],\"select\":[\"订单号\",\"地区\",\"商品\",\"数量\"]}"
+        }
+      },
+      {
+        "id": "regions",
+        "name": "按地区汇总销售额",
+        "tool": "data.transform",
+        "inputs": {
+          "rules": "{\"types\":{\"金额\":\"number\"},\"group\":{\"by\":[\"地区\"],\"measures\":[{\"name\":\"销售额\",\"column\":\"金额\",\"operation\":\"sum\"}]},\"sort\":[{\"column\":\"销售额\",\"direction\":\"desc\"}]}"
+        }
+      },
+      {
+        "id": "products",
+        "name": "按商品统计销量",
+        "tool": "data.transform",
+        "inputs": {
+          "rules": "{\"types\":{\"数量\":\"number\"},\"group\":{\"by\":[\"商品\"],\"measures\":[{\"name\":\"销量\",\"column\":\"数量\",\"operation\":\"sum\"}]},\"sort\":[{\"column\":\"销量\",\"direction\":\"desc\"}]}"
+        }
+      },
+      {
+        "id": "shipments",
+        "name": "导出发货清单",
+        "tool": "data.export_xlsx",
+        "inputs": {
+          "target": "发货清单.xlsx"
+        }
+      },
+      {
+        "id": "chart",
+        "name": "绘制销售额对比图",
+        "tool": "data.chart",
+        "inputs": {
+          "target": "地区销售额.png",
+          "label_column": "地区",
+          "value_column": "销售额",
+          "title": "各地区销售额（元）"
+        }
+      },
+      {
+        "id": "summary",
+        "name": "导出商品销量",
+        "tool": "data.export_csv",
+        "inputs": {
+          "target": "商品销量.csv"
+        }
+      }
+    ],
+    "bindings": [
+      {
+        "source": {
+          "node": "orders",
+          "output": "path"
+        },
+        "target": {
+          "node": "pending",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "orders",
+          "output": "path"
+        },
+        "target": {
+          "node": "regions",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "orders",
+          "output": "path"
+        },
+        "target": {
+          "node": "products",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "pending",
+          "output": "path"
+        },
+        "target": {
+          "node": "shipments",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "regions",
+          "output": "path"
+        },
+        "target": {
+          "node": "chart",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "products",
+          "output": "path"
+        },
+        "target": {
+          "node": "summary",
+          "input": "source"
+        }
+      }
+    ],
+    "order": [],
+    "deliverables": [
+      {
+        "name": "发货清单",
+        "source": {
+          "node": "shipments",
+          "output": "path"
+        }
+      },
+      {
+        "name": "地区销售额对比图",
+        "source": {
+          "node": "chart",
+          "output": "path"
+        }
+      },
+      {
+        "name": "商品销量表",
+        "source": {
+          "node": "summary",
+          "output": "path"
+        }
+      }
+    ]
+  }
+}

@@ -18,7 +18,7 @@ export class ApiError extends Error{
 export async function api<T>(path:string, body?:unknown,signal?:AbortSignal,extraHeaders?:Record<string,string>):Promise<T> {
   let response:Response;
   try{
-    response=await fetch(apiPath(path), {method:body===undefined?'GET':'POST',headers:{...extraHeaders,'Content-Type':'application/json','X-AgentOS-Local':'1','X-AgentOS-Session':sessionToken},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal});
+    response=await fetch(apiPath(path), {method:body===undefined?'GET':'POST',headers:{...extraHeaders,'Content-Type':'application/json','X-FlowCraft-Local':'1','X-FlowCraft-Session':sessionToken},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal});
   }catch(error){if((error as Error).name==='AbortError')throw error;throw new ApiError(errorFailure(error),0);}
   let result;
   try{result=await response.json();}catch{throw new ApiError({code:'INVALID_RESPONSE',title:'本地服务响应异常',message:'服务没有返回可读取的结果。',next_step:'确认服务正在运行，刷新页面后重试。',technical_details:{http_status:response.status}},response.status);}
@@ -27,7 +27,7 @@ export async function api<T>(path:string, body?:unknown,signal?:AbortSignal,extr
 }
 
 export async function apiBlob(path:string,signal?:AbortSignal):Promise<Blob>{
-  const response=await fetch(apiPath(path),{method:'GET',headers:{'X-AgentOS-Local':'1','X-AgentOS-Session':sessionToken},cache:'no-store',signal});
+  const response=await fetch(apiPath(path),{method:'GET',headers:{'X-FlowCraft-Local':'1','X-FlowCraft-Session':sessionToken},cache:'no-store',signal});
   if(!response.ok)throw new Error('阶段截图暂不可用');
   if(response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='image/png')throw new Error('阶段截图格式不可用');
   const maximumBytes=8*1024*1024;
@@ -41,7 +41,7 @@ export async function apiBlob(path:string,signal?:AbortSignal):Promise<Blob>{
 }
 
 export async function apiDownload(path:string,filename:string){
-  const response=await fetch(apiPath(path),{headers:{'X-AgentOS-Local':'1','X-AgentOS-Session':sessionToken},cache:'no-store'});
+  const response=await fetch(apiPath(path),{headers:{'X-FlowCraft-Local':'1','X-FlowCraft-Session':sessionToken},cache:'no-store'});
   if(!response.ok)throw new Error('文件暂不可下载，请核对当前运行与产物。');
   const url=URL.createObjectURL(await response.blob());
   const link=document.createElement('a');
@@ -52,7 +52,7 @@ export async function apiDownload(path:string,filename:string){
 }
 
 export async function apiArtifactPreview(path:string,kind:'image'|'text',signal:AbortSignal):Promise<Blob>{
-  const response=await fetch(apiPath(path),{headers:{'X-AgentOS-Local':'1','X-AgentOS-Session':sessionToken},cache:'no-store',signal});
+  const response=await fetch(apiPath(path),{headers:{'X-FlowCraft-Local':'1','X-FlowCraft-Session':sessionToken},cache:'no-store',signal});
   if(!response.ok)throw new Error('文件暂不可预览');
   const mime=response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
   if(kind==='image'&&!['image/png','image/jpeg','image/webp','image/gif','image/bmp'].includes(mime||''))throw new Error('图片格式不可预览');

@@ -59,7 +59,7 @@ flowchart TD
 
 **固定运行依据。** 工作流文件同时保存执行定义和画布布局。开始一次运行时，系统固定当时的定义、执行图、步骤归属和交付清单。执行时使用这份快照。运行中的修订有独立记录，之后编辑工作流文件不会改写历史。
 
-相关实现见[规划器](../src/agentos/workflows/purpose/planning.py)、[工作流定义](../src/agentos/workflows/purpose/definition.py)和[执行计划](../src/agentos/workflows/purpose/execution_plan.py)。
+相关实现见[规划器](../src/flowcraft/workflows/purpose/planning.py)、[工作流定义](../src/flowcraft/workflows/purpose/definition.py)和[执行计划](../src/flowcraft/workflows/purpose/execution_plan.py)。
 
 ### 节点如何表达任务
 
@@ -75,7 +75,7 @@ flowchart TD
 
 画布中，**蓝色实线传递数据，灰色虚线规定先后顺序**。两个节点即使没有交换文件，也可能因为写入顺序而需要一条顺序边。一个节点的输出也可以被多个分支复用。单个文件端口绑定一份产物，系统随它传递来源和内容指纹。
 
-节点库、执行实现和界面分别见[工具定义](../src/agentos/workflows/definition.py)、[节点实现](../src/agentos/workflows/nodes)和[工作流画布](../frontend/src/workflows/purpose/canvas)。
+节点库、执行实现和界面分别见[工具定义](../src/flowcraft/workflows/definition.py)、[节点实现](../src/flowcraft/workflows/nodes)和[工作流画布](../frontend/src/workflows/purpose/canvas)。
 
 ## 执行与恢复
 
@@ -87,7 +87,7 @@ flowchart TD
 
 计划调整有两种执行方式。要求逐次确认时，系统在采用变更前暂停整个计划。直接运行时，如果某一分支需要选择数据，其他不依赖该选择的就绪步骤仍可能继续。例如，导出表格需要确认数据源，独立的说明文件可以先生成。
 
-参见[就绪步骤选择](../src/agentos/workflows/purpose/business_agents.py)、[工作流执行器](../src/agentos/workflows/runner.py)和[进度面板](../frontend/src/runs/plan/ExecutionPlan.tsx)。
+参见[就绪步骤选择](../src/flowcraft/workflows/purpose/business_agents.py)、[工作流执行器](../src/flowcraft/workflows/runner.py)和[进度面板](../frontend/src/runs/plan/ExecutionPlan.tsx)。
 
 ### 为什么既要检查点，又要动作账本
 
@@ -104,7 +104,7 @@ flowchart TD
 
 这套机制缩小了崩溃后重复操作的风险。它没有提供跨任意第三方应用的原子事务，也不能保证取消时撤回已经提交的动作。
 
-相关实现见[动作账本](../src/agentos/execution/action_ledger.py)、[文件发布](../src/agentos/execution/file_publication.py)、[运行控制](../src/agentos/execution/control.py)和[交付核验](../src/agentos/workflows/deliveries.py)。
+相关实现见[动作账本](../src/flowcraft/execution/action_ledger.py)、[文件发布](../src/flowcraft/execution/file_publication.py)、[运行控制](../src/flowcraft/execution/control.py)和[交付核验](../src/flowcraft/workflows/deliveries.py)。
 
 ### 人工确认、计划修订和停止
 
@@ -118,7 +118,7 @@ flowchart TD
 
 在原运行中继续，要求当前检查点、计划修订和输入材料仍然匹配。重新启动则创建新的运行历史。两者在工作台上的后果不同，尤其需要避免把一次新启动当作对上次写入的撤销。
 
-相关实现见[修订控制](../src/agentos/workflows/replanning/revisions.py)、[表格来源选择](../src/agentos/workflows/replanning/table_routes.py)和[人工核对面板](../frontend/src/runs/plan/RunReviewPanel.tsx)。
+相关实现见[修订控制](../src/flowcraft/workflows/replanning/revisions.py)、[表格来源选择](../src/flowcraft/workflows/replanning/table_routes.py)和[人工核对面板](../frontend/src/runs/plan/RunReviewPanel.tsx)。
 
 ### 后台电脑操作
 
@@ -137,7 +137,7 @@ flowchart LR
 
 后台路径使用私有 Windows 桌面和归属已核实的窗口，设计上不使用全局键鼠输入，也不要求用户切换前台桌面。若无法建立隔离环境或核实窗口归属，执行应停止。私有桌面隔离的是窗口交互，应用仍可能访问当前账户的文件、配置和网络。支持范围取决于应用和已登记能力。
 
-FlowCraft 使用自己的[电脑操作模块](../src/agentos/computer)和[桌面任务服务](../src/agentos/desktop)。独立的 BackgroundCU MCP 服务不属于本项目的运行依赖，其测试结果也不计入下文的 FlowCraft 验证结果。
+FlowCraft 使用自己的[电脑操作模块](../src/flowcraft/computer)和[桌面任务服务](../src/flowcraft/desktop)。独立的 BackgroundCU MCP 服务不属于本项目的运行依赖，其测试结果也不计入下文的 FlowCraft 验证结果。
 
 ## 运行示例
 
@@ -205,7 +205,7 @@ flowchart TD
 
 每个题目、条件和策略组合只观察一次。OfficeBench 的可调整组最多修订一次。ToolMaze 每次运行最多调用 12 次工具，可调整组最多修订两次。每次运行保留首次结果，提前停止、未调用工具的试次也进入总体分母。是否通过以基准判分为准，不能仅从执行器的结束状态推断。
 
-研究环境通过适配器提供基准工具、容器和判分器，使用 v5 后端决策并由[操作计划控制器](../src/agentos/workflows/replanning/operation_plan.py)检查依赖和修订。**这组实验评估计划策略，不直接评估 Windows 窗口操作的成功率。** 公开版保留核心实现与离线测试。基准适配器、原始材料、模型响应和逐次请求账本未随本仓库分发。
+研究环境通过适配器提供基准工具、容器和判分器，使用 v5 后端决策并由[操作计划控制器](../src/flowcraft/workflows/replanning/operation_plan.py)检查依赖和修订。**这组实验评估计划策略，不直接评估 Windows 窗口操作的成功率。** 公开版保留核心实现与离线测试。基准适配器、原始材料、模型响应和逐次请求账本未随本仓库分发。
 
 ### 指标如何计算
 
@@ -348,7 +348,7 @@ $original.Hash -eq $copy.Hash
 <details>
 <summary>展开查看固定样本与统计方法</summary>
 
-OfficeBench 按应用数分层，抽样种子为 `agentos-officebench-20261212`。下表用「任务号 / 子题号」表示上游 `tasks/任务号/subtasks/子题号.json` 中的题目。
+OfficeBench 按应用数分层，每层固定选取 10 道题。下表用「任务号 / 子题号」表示上游 `tasks/任务号/subtasks/子题号.json` 中的题目。
 
 | 分层 | 固定样本 |
 | --- | --- |

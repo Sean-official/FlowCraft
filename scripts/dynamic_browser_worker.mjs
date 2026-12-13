@@ -274,7 +274,7 @@ class BrowserSession {
       // Keep the Playwright offline context and route policy backed by a fail-closed
       // resolver and proxy, including Chromium's default loopback bypass.
       args: [
-        '--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=http://agentos.invalid:9',
+        '--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=http://flowcraft.invalid:9',
         '--proxy-bypass-list=<-loopback>', '--disable-quic', '--no-pings',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--deny-permission-prompts',
       ],
@@ -356,7 +356,7 @@ class BrowserSession {
         const source = tab.page.url();
         const {frameTree} = await cdp.send('Page.getFrameTree');
         const {executionContextId: world} = await cdp.send('Page.createIsolatedWorld', {
-          frameId: frameTree.frame.id, worldName: 'agentos-browser-observation',
+          frameId: frameTree.frame.id, worldName: 'flowcraft-browser-observation',
         });
         const live = this.mode === 'live';
         // For live pages, read the current DOM just after the screenshot. Font and

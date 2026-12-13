@@ -169,7 +169,7 @@ test('multiple record groups pause the workflow and merge only on confirmation',
   await page.screenshot({path:join(evidence,'decision.png')});
   await resume.click();
   await expect(page.locator('.studio-run-strip .run-status')).toHaveText('已完成',{timeout:15000});
-  const report=await (await request.get('/api/runs/'+run_id,{headers:{'X-AgentOS-Session':session_token}})).json();
+  const report=await (await request.get('/api/runs/'+run_id,{headers:{'X-FlowCraft-Session':session_token}})).json();
   expect(report.status).toBe('SUCCEEDED');
   expect(report.events.filter((event:{kind:string;node:string})=>event.kind==='node_started'&&event.node==='read')).toHaveLength(1);
   expect(report.plan_revisions[0].selected).toBe('合并全部');

@@ -130,7 +130,7 @@ export function WorkspaceDeleteDialog({ entry, busy, failure, onConfirm, onClose
           <span className="workspace-delete-dialog-icon"><Trash2 size={20} aria-hidden="true" /></span>
           <h2 id={title}>删除{kind}</h2>
         </div>
-        <p id={description}>将{kind} <strong>{entry.name}</strong> 移到项目内的 <code>.agentos-trash</code>。</p>
+        <p id={description}>将{kind} <strong>{entry.name}</strong> 移到项目内的 <code>.flowcraft-trash</code>。</p>
         {failure && <FailurePanel failure={failure} alert />}
         <div className="workspace-delete-dialog-actions">
           <button ref={cancel} autoFocus type="button" className="button secondary" disabled={busy} onClick={onClose}>

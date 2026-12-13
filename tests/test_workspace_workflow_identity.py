@@ -9,13 +9,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from agentos.execution.file_policy import FilePolicy
-from agentos.workspace.entries import workspace_entry_router
-from agentos.workspace.workflow_files import WorkspaceWorkflowIdentities, workspace_workflow_router
+from flowcraft.execution.file_policy import FilePolicy
+from flowcraft.workspace.entries import workspace_entry_router
+from flowcraft.workspace.workflow_files import WorkspaceWorkflowIdentities, workspace_workflow_router
 
 
 FILES = '/api/workspace/workflows'
-HEADERS = {'X-AgentOS-Session': 'test-session'}
+HEADERS = {'X-FlowCraft-Session': 'test-session'}
 
 
 def _service(root: Path, workspace: Path):

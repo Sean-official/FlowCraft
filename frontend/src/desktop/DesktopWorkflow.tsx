@@ -63,7 +63,7 @@ export default function DesktopWorkflow({workspaceKey,model,onBack,requireApplic
   const loaded=useRef(false);
   const flow=useRef<ReactFlowInstance<FlowNode,Edge>|null>(null);
   const frameDialog=useRef<HTMLDialogElement>(null);
-  const storageKey='agentos.desktop-workflow.'+workspaceKey;
+  const storageKey='flowcraft.desktop-workflow.'+workspaceKey;
   const running=job?.state==='RUNNING';
   const locked=running||!!job?.report||job?.state==='NEEDS_REVIEW';
   const hasExecution=locked||!!job?.workflow;

@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "flowcraft-desktop"
+name = "flowcraft"
 version = "0.1.0"
 description = "Visual, resumable workflows for the Windows desktop"
 readme = "README.md"
@@ -32,11 +32,10 @@ windows = [
 dev = ["pytest>=8,<10"]
 
 [project.scripts]
-flowcraft = "agentos.cli:main"
-agentos = "agentos.cli:main"
+flowcraft = "flowcraft.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/agentos"]
+packages = ["src/flowcraft"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

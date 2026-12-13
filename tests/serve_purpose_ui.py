@@ -9,14 +9,14 @@ from unittest.mock import patch
 import httpx
 import uvicorn
 
-from agentos.computer import task_service
-from agentos.computer.application_binding import ApplicationBinding
-from agentos.computer.artifact_handoff import ArtifactApplication, artifact_exchange, parent_runtime
-from agentos.computer.task import BackgroundTask
-from agentos.models.gateway import ModelSettings, OpenAIGateway
-from agentos.web.server import create_app
-from agentos.workflows.purpose.computer_steps import ComputerCapability
-from agentos.workflows.purpose.definition import PurposeWorkflowSpec
+from flowcraft.computer import task_service
+from flowcraft.computer.application_binding import ApplicationBinding
+from flowcraft.computer.artifact_handoff import ArtifactApplication, artifact_exchange, parent_runtime
+from flowcraft.computer.task import BackgroundTask
+from flowcraft.models.gateway import ModelSettings, OpenAIGateway
+from flowcraft.web.server import create_app
+from flowcraft.workflows.purpose.computer_steps import ComputerCapability
+from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec
 from openai_fixtures import completed_content
 
 
@@ -245,7 +245,7 @@ def main():
                                     transport=httpx.MockTransport(simulated_content_request))
     with patch.object(task_service, 'BASE', root / '.runtime/simulated-computer-use'), \
          patch.object(task_service, '_run', simulate_roster_supervisor), \
-         patch('agentos.web.server.discover_system_apps', return_value={'apps': [{'id': 'd' * 64, 'name': console.binding.name}]}):
+         patch('flowcraft.web.server.discover_system_apps', return_value={'apps': [{'id': 'd' * 64, 'name': console.binding.name}]}):
         uvicorn.run(create_app(root, workspace, port=8774, purpose_mode=True, gateway=SimulatedPurposeGateway(),
                                content_gateway=content_gateway, computer_capabilities={CAPABILITY: capability}),
                     host='127.0.0.1', port=8774, access_log=False)

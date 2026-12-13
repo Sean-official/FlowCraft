@@ -12,15 +12,15 @@ import httpx
 from PIL import Image
 import pytest
 
-from agentos.cli import main
-from agentos.execution.action_ledger import Ledger
-from agentos.execution.control import Budget, RunOptions, RuntimeControl
-from agentos.execution.file_policy import Conflict, Denied, ReplayBlocked
-from agentos.models.gateway import ModelSettings, OpenAIGateway
-from agentos.web.server import create_app
-from agentos.workflows.nodes import browser as browser_nodes
-from agentos.workflows.purpose.definition import PurposeWorkflowSpec
-from agentos.workflows.runner import decide_workflow, resume_workflow, run_workflow, workflow_status
+from flowcraft.cli import main
+from flowcraft.execution.action_ledger import Ledger
+from flowcraft.execution.control import Budget, RunOptions, RuntimeControl
+from flowcraft.execution.file_policy import Conflict, Denied, ReplayBlocked
+from flowcraft.models.gateway import ModelSettings, OpenAIGateway
+from flowcraft.web.server import create_app
+from flowcraft.workflows.nodes import browser as browser_nodes
+from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec
+from flowcraft.workflows.runner import decide_workflow, resume_workflow, run_workflow, workflow_status
 from openai_fixtures import completed_content, sse_event, sse_response
 
 
@@ -70,7 +70,7 @@ def test_saved_web_run_requires_current_session_revision_and_content_model(tmp_p
     with TestClient(create_app(root, workspace, purpose_mode=True, content_gateway=gateway),
                     base_url='http://127.0.0.1:8765') as client:
         session = client.get('/api/bootstrap').json()['session_token']
-        client.headers.update({'X-AgentOS-Local': '1', 'X-AgentOS-Session': session})
+        client.headers.update({'X-FlowCraft-Local': '1', 'X-FlowCraft-Session': session})
         created = client.post('/api/workspace/workflows/create',
                               json={'name': graph['name'], 'directory': '', 'workflow': graph})
         assert created.status_code == 201, created.json()
@@ -87,7 +87,7 @@ def test_saved_web_run_requires_current_session_revision_and_content_model(tmp_p
         assert rejected.json()['failure']['code'] == 'MODEL_CONTENT_AUTHORIZATION'
         authorized = {**request, 'allow_model_content': True, 'content_model': MODEL}
         assert client.post('/api/runs', json={**authorized, 'content_model': 'another-model'}).status_code == 403
-        assert client.post('/api/runs', json=authorized, headers={'X-AgentOS-Session': ''}).status_code == 403
+        assert client.post('/api/runs', json=authorized, headers={'X-FlowCraft-Session': ''}).status_code == 403
         assert client.post('/api/runs', json={**authorized, 'version': '0' * 64}).status_code == 409
         assert not calls
         accepted = client.post('/api/runs', json=authorized)
@@ -127,7 +127,7 @@ def test_web_image_selection_preview_and_scope_are_bound_before_dispatch(tmp_pat
     with TestClient(create_app(root, workspace, purpose_mode=True, content_gateway=content_gateway(calls)),
                     base_url='http://127.0.0.1:8765') as client:
         session = client.get('/api/bootstrap').json()['session_token']
-        client.headers.update({'X-AgentOS-Local': '1', 'X-AgentOS-Session': session})
+        client.headers.update({'X-FlowCraft-Local': '1', 'X-FlowCraft-Session': session})
         selected = client.get('/api/workspace/file-reference', params={'path': source.name, 'kind': 'image'})
         assert selected.json() == selection
         rejected = client.get('/api/workspace/file-reference', params={'path': 'invalid.png', 'kind': 'image'})
@@ -135,7 +135,7 @@ def test_web_image_selection_preview_and_scope_are_bound_before_dispatch(tmp_pat
         preview = client.get('/api/workspace/image-preview', params=selection)
         assert preview.content == image and preview.headers['content-type'] == 'image/jpeg'
         assert client.get('/api/workspace/image-preview', params=selection,
-                          headers={'X-AgentOS-Session': ''}).status_code == 403
+                          headers={'X-FlowCraft-Session': ''}).status_code == 403
         assert client.get('/api/workspace/image-preview', params={**selection, 'sha256': '0' * 64}).status_code == 409
 
         created = client.post('/api/workspace/workflows/create',
@@ -182,7 +182,7 @@ def test_image_content_grant_cannot_cross_project_roots(tmp_path):
         with TestClient(create_app(root, workspace, purpose_mode=True, content_gateway=content_gateway(calls)),
                         base_url='http://127.0.0.1:8765') as client:
             session = client.get('/api/bootstrap').json()['session_token']
-            client.headers.update({'X-AgentOS-Local': '1', 'X-AgentOS-Session': session})
+            client.headers.update({'X-FlowCraft-Local': '1', 'X-FlowCraft-Session': session})
             created = client.post('/api/workspace/workflows/create',
                                   json={'name': graph['name'], 'directory': '', 'workflow': graph})
             assert created.status_code == 201
@@ -276,7 +276,7 @@ def test_saved_run_detail_identifies_only_the_matching_unconfirmed_content_reque
     app = create_app(root, workspace, purpose_mode=True)
     with TestClient(app, base_url='http://127.0.0.1:8765') as client:
         session = client.get('/api/bootstrap').json()['session_token']
-        client.headers.update({'X-AgentOS-Local': '1', 'X-AgentOS-Session': session})
+        client.headers.update({'X-FlowCraft-Local': '1', 'X-FlowCraft-Session': session})
         endpoint = '/api/runs/' + run_dir.name
         response = client.get(endpoint)
         assert response.status_code == 200, response.json()
@@ -344,7 +344,7 @@ def test_operator_continues_only_confirmed_unsent_model_step_using_its_original_
     with TestClient(create_app(root, workspace, purpose_mode=True, content_gateway=gateway),
                     base_url='http://127.0.0.1:8765') as client:
         session = client.get('/api/bootstrap').json()['session_token']
-        client.headers.update({'X-AgentOS-Local': '1', 'X-AgentOS-Session': session})
+        client.headers.update({'X-FlowCraft-Local': '1', 'X-FlowCraft-Session': session})
         endpoint = '/api/runs/' + run_dir.name
         stopped = client.get(endpoint).json()
         assert stopped.get('can_continue_model', False) is (outcome != 'expired')
@@ -372,7 +372,7 @@ def test_operator_continues_only_confirmed_unsent_model_step_using_its_original_
         assert 'can_continue_model' not in result
         if outcome in {'complete', 'legacy_pause'}:
             assert result['status'] == 'SUCCEEDED' and 'model_failure' not in result
-            assert json.loads((workspace / '.agentos-artifacts' / run_dir.name / 'extract.json').read_bytes()) == RESULT
+            assert json.loads((workspace / '.flowcraft-artifacts' / run_dir.name / 'extract.json').read_bytes()) == RESULT
         else:
             assert result['status'] == 'NEEDS_REVIEW' and result['model_failure']['kind'] == 'outcome_unknown'
             refused = client.post(endpoint+'/resume', json={**body, 'request_id': str(uuid.uuid4()),
@@ -445,7 +445,7 @@ def test_unknown_content_resumes_once_per_confirmation_without_reprocessing_inpu
     with TestClient(create_app(root, workspace, purpose_mode=True, content_gateway=gateway),
                     base_url='http://127.0.0.1:8765') as client:
         session = client.get('/api/bootstrap').json()['session_token']
-        client.headers.update({'X-AgentOS-Local': '1', 'X-AgentOS-Session': session})
+        client.headers.update({'X-FlowCraft-Local': '1', 'X-FlowCraft-Session': session})
         endpoint = '/api/runs/' + run_dir.name
         approvals = 'content_model_retry:'
 
@@ -659,7 +659,7 @@ def test_cli_reports_authorization_and_does_not_dispatch_without_it(tmp_path, mo
     assert json.loads(denied.out)['code'] == 'MODEL_CONTENT_AUTHORIZATION'
     assert not (tmp_path / '.runtime' / 'workflows').exists()
     calls = []
-    monkeypatch.setattr('agentos.cli.OpenAIGateway', lambda settings: content_gateway(calls, model=settings.model))
+    monkeypatch.setattr('flowcraft.cli.OpenAIGateway', lambda settings: content_gateway(calls, model=settings.model))
     assert main(['--project-root', str(tmp_path), 'workflow-run', *args, '--allow-model-content']) == 0
     result = json.loads(capsys.readouterr().out)
     assert result['report']['content_processing']['model'] == MODEL

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentos.execution.file_policy import Conflict
-from agentos.computer.thread_dispatch import ThreadBoundBackend
-from agentos.computer.protocol import PreparedAction
+from flowcraft.execution.file_policy import Conflict
+from flowcraft.computer.thread_dispatch import ThreadBoundBackend
+from flowcraft.computer.protocol import PreparedAction
 
 
 def test_every_driver_and_prepared_callback_runs_on_the_original_owner_thread():

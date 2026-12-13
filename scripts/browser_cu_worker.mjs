@@ -13,7 +13,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FIXTURE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <style>*{box-sizing:border-box}body{font:18px Arial,sans-serif;margin:30px;background:#f7f9fd;color:#182230}h1{font-size:25px;margin:0 0 24px}label{display:block;margin:16px 0 8px}input,#editor{width:660px;padding:12px;border:2px solid #98a2b3;background:white;font:20px Arial,sans-serif}input{height:56px}button{margin:18px 0;padding:12px 24px;background:#175cd3;color:white;border:0;font-size:18px}#editor{height:110px;white-space:pre-wrap}canvas{display:block;margin-top:12px;border:2px solid #98a2b3;background:white;outline:none}#status{font-size:15px;margin-left:18px;color:#475467}</style></head>
-<body><h1>AgentOS · Offline background browser input fixture</h1>
+<body><h1>FlowCraft · Offline background browser input fixture</h1>
 <label for="input">Literal input · ASCII key events / Unicode insertText</label><input id="input" autocomplete="off" spellcheck="false" maxlength="2048">
 <button id="button" type="button">Coordinate / Enter counter</button><span id="status">Button: 0</span>
 <label>Contenteditable · multiline text</label><div id="editor" contenteditable="true" spellcheck="false"></div>
@@ -28,7 +28,7 @@ const FIXTURE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
  canvas.addEventListener('click',e=>{const rect=canvas.getBoundingClientRect();marker.x=Math.max(8,Math.min(352,Math.round(e.clientX-rect.left)));marker.y=Math.max(8,Math.min(152,Math.round(e.clientY-rect.top)));counters.canvas_clicks++;draw()});
  canvas.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();counters.canvas_keys++;if(e.key==='ArrowLeft')marker.x-=5;if(e.key==='ArrowRight')marker.x+=5;if(e.key==='ArrowUp')marker.y-=5;if(e.key==='ArrowDown')marker.y+=5;marker.x=Math.max(8,Math.min(352,marker.x));marker.y=Math.max(8,Math.min(152,marker.y));draw()});
  function snapshot(){const active=document.activeElement;let selection=null;if(active.id==='input')selection=[active.selectionStart,active.selectionEnd];return{input:document.getElementById('input').value,editor:document.getElementById('editor').innerText.replace(/\\r/g,''),active:elements.includes(active.id)?active.id:'body',selection,counters:{...counters},canvas:{...marker}}}
- Object.defineProperty(window,'__agentosSnapshot',{value:snapshot,writable:false,configurable:false});
+ Object.defineProperty(window,'__flowcraftSnapshot',{value:snapshot,writable:false,configurable:false});
 })();</script></body></html>`;
 
 let browser, context, page, directory, frame, timer, closing;
@@ -55,7 +55,7 @@ async function closeResources() {
   return closing;
 }
 async function stop() { stopped = true; await closeResources(); }
-async function snapshot() { return page.evaluate(() => window.__agentosSnapshot()); }
+async function snapshot() { return page.evaluate(() => window.__flowcraftSnapshot()); }
 async function writeNew(file, raw) { const fd = await open(file, 'wx'); try { await fd.writeFile(raw); await fd.sync(); } finally { await fd.close(); } }
 
 async function start(request) {

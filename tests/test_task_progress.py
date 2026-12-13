@@ -1,10 +1,10 @@
 import json
 
-from agentos.execution.file_policy import Conflict
-from agentos.workflows.deliveries import DeliveryStore
-from agentos.workflows.purpose.definition import purpose_contract, validate_purpose_editor
-from agentos.workflows.purpose.task_progress import task_progress
-from agentos.workflows.runner import run_workflow
+from flowcraft.execution.file_policy import Conflict
+from flowcraft.workflows.deliveries import DeliveryStore
+from flowcraft.workflows.purpose.definition import purpose_contract, validate_purpose_editor
+from flowcraft.workflows.purpose.task_progress import task_progress
+from flowcraft.workflows.runner import run_workflow
 
 
 def workflow():

@@ -29,7 +29,7 @@ try {
     }
     npm.cmd run build --prefix frontend
     if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
-    $launchArgs = @('-X', 'utf8', '-m', 'agentos', 'serve', '--port', $Port)
+    $launchArgs = @('-X', 'utf8', '-m', 'flowcraft', 'serve', '--port', $Port)
     foreach ($folder in $Workspace) { $launchArgs += @('--workspace', $folder) }
     if ($ProjectsFile) { $launchArgs += @('--projects-file', $ProjectsFile) }
     if ($ComputerCapabilities) { $launchArgs += @('--computer-capabilities', $ComputerCapabilities) }

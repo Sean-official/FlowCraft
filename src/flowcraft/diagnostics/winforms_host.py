@@ -1,0 +1,223 @@
+"""Independent, explicitly authorized test provider for the native fixture.
+
+This creates only the existing fixed synthetic target, on the worker's already
+private Desktop. It is not an arbitrary application launch capability.
+"""
+
+from contextlib import contextmanager
+import hashlib
+from pathlib import Path
+import sys
+import time
+from typing import Callable
+import uuid
+
+from flowcraft.execution.file_policy import Conflict
+from flowcraft.diagnostics.background_probe import Process
+from flowcraft.computer.records import read_record
+from flowcraft.diagnostics.winforms_fixture import assert_private_desktop, checked_directory
+from flowcraft.computer.window_messages import NativeWindow, WindowBinding
+from flowcraft.records import durable_json
+from flowcraft.computer.session import safe
+from flowcraft.paths import PROJECT_ROOT
+
+
+MODULE = "flowcraft.diagnostics.winforms_fixture"
+
+
+def fixture_policy(ready):
+    """Test-provider authorization, independent of the production/default policy."""
+
+    def policy(action, observation, prepared):
+        target = prepared.target
+        if target is None:
+            return "deny"
+        entry = (observation.capture.private or {}).get("entries", {}).get(target.id, {})
+        hwnd = entry.get("info", {}).get("hwnd")
+        if (
+            action.action == "type_text"
+            and action.mode == "replace"
+            and target.role in {"edit", "document"}
+            and hwnd == ready["edit_hwnd"]
+            and "type_text.replace" in target.capabilities
+        ):
+            return "allow"
+        if (
+            action.action == "click"
+            and target.role == "checkbox"
+            and target.label == "Enable option"
+            and hwnd == ready["checkbox_hwnd"]
+            and "click" in target.capabilities
+        ):
+            return "allow"
+        return "deny"
+
+    return policy
+
+
+@contextmanager
+def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
+    """Yield an OwnedBackgroundWindow; close normally and audit actual PIDs.
+
+    fixture-evidence.json preregisters case_id before launch. After context exit,
+    that UUID locates .runtime/background-cu/<case_id>/fixture/state.json for an
+    external read-only oracle. Only its text hash and checkbox boolean are copied
+    into the evidence file; no text enters the provider's public evidence.
+    """
+    import psutil, win32gui
+    from flowcraft.computer.hosts.session_host import OwnedBackgroundWindow
+
+    run_directory = safe(run_directory)
+    assert_private_desktop(desktop)
+    check()
+    case_id = str(uuid.uuid4())
+    fixture = PROJECT_ROOT / ".runtime/background-cu" / case_id / "fixture"
+    fixture.mkdir(parents=True)
+    fixture = checked_directory(fixture)
+    evidence_path = run_directory / "fixture-evidence.json"
+    if evidence_path.exists():
+        raise Conflict("Fixture evidence cannot be reused")
+    evidence = {
+        "case_id": case_id,
+        "fixture_closed": False,
+        "processes_released": False,
+        "cleanup_confirmed": False,
+    }
+    durable_json(evidence_path, evidence)
+    launcher = None
+    ready = None
+    binding = None
+    closed = None
+    interpreters = {
+        Path(sys.executable).resolve(),
+        Path(getattr(sys, "_base_executable", sys.executable)).resolve(),
+    }
+
+    def identity(process):
+        args = process.cmdline()
+        if (
+            Path(process.exe()).resolve() not in interpreters
+            or Path(process.cwd()).resolve() != PROJECT_ROOT.resolve()
+            or "-m" not in args
+            or args[args.index("-m") + 1 : args.index("-m") + 2] != [MODULE]
+            or "--directory" not in args
+            or args[args.index("--directory") + 1 : args.index("--directory") + 2] != [str(fixture)]
+            or "--desktop" not in args
+            or args[args.index("--desktop") + 1 : args.index("--desktop") + 2] != [desktop]
+        ):
+            raise Conflict("Fixture process is outside the registered module and directory")
+
+    def owner_check():
+        assert_private_desktop(desktop)
+        process = psutil.Process(binding.pid)
+        if process.create_time() != binding.created:
+            raise Conflict("Fixture process identity changed")
+        identity(process)
+        NativeWindow(binding).check()
+        if (
+            win32gui.GetWindowText(binding.hwnd) != "FlowCraft Background Fixture " + case_id
+            or win32gui.GetClassName(binding.hwnd) != "FlowCraftBackgroundFixture-" + case_id
+        ):
+            raise Conflict("Fixture window identity changed")
+
+    def bind_ready():
+        nonlocal ready, binding
+        value = read_record(fixture / "ready.json")
+        if value.get("desktop") != desktop:
+            raise Conflict("Fixture announced another Desktop")
+        actual = psutil.Process(value["pid"])
+        if actual.create_time() != value["created"]:
+            raise Conflict("Fixture ready process identity changed")
+        identity(actual)
+        ancestors = [actual, *actual.parents()]
+        if not any(p.pid == launcher.pid and p.create_time() == launcher.created for p in ancestors):
+            raise Conflict("Fixture is not the registered launcher or its descendant")
+        binding = WindowBinding(value["hwnd"], value["pid"], value["created"], desktop)
+        owner_check()
+        for name in ("edit", "checkbox"):
+            child = value[name + "_hwnd"]
+            NativeWindow(binding).check(child)
+            if win32gui.GetParent(child) != binding.hwnd:
+                raise Conflict("Fixture control parent changed")
+        ready = value
+
+    def alive(pid, created):
+        try:
+            return psutil.Process(pid).create_time() == created
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied:
+            return None
+
+    def close():
+        nonlocal closed
+        if closed is not None:
+            return closed
+        try:
+            # Cleanup deliberately omits the cancellation/deadline callback.
+            assert_private_desktop(desktop)
+            if launcher is not None and binding is None:
+                until = time.monotonic() + 8
+                while (
+                    not (fixture / "ready.json").exists()
+                    and launcher.poll() is None
+                    and time.monotonic() < until
+                ):
+                    time.sleep(0.03)
+                if (fixture / "ready.json").exists():
+                    bind_ready()
+            if binding is not None and alive(binding.pid, binding.created) is True:
+                owner_check()
+                win32gui.PostMessage(binding.hwnd, 0x0010, 0, 0)
+            identities = [(launcher.pid, launcher.created)] if launcher else []
+            if binding is not None:
+                identities.append((binding.pid, binding.created))
+            until = time.monotonic() + 8
+            while any(alive(*item) is not False for item in identities) and time.monotonic() < until:
+                time.sleep(0.03)
+            evidence["processes_released"] = bool(
+                launcher and binding and all(alive(*item) is False for item in identities)
+            )
+            if evidence["processes_released"] and (fixture / "state.json").exists():
+                state = read_record(fixture / "state.json")
+                evidence["text_sha256"] = hashlib.sha256(state["text"].encode("utf-8")).hexdigest()
+                evidence["checkbox_checked"] = state["checkbox_checked"]
+                evidence["fixture_closed"] = state.get("closed") is True and state.get("error_type") is None
+            evidence["cleanup_confirmed"] = evidence["processes_released"] and evidence["fixture_closed"]
+            closed = {"confirmed": evidence["cleanup_confirmed"]}
+        except Exception as error:
+            evidence["cleanup_error_type"] = type(error).__name__
+            closed = {"confirmed": False, "error_type": type(error).__name__}
+        finally:
+            durable_json(evidence_path, evidence)
+        return closed
+
+    try:
+        launcher = Process(
+            [sys.executable, "-X", "utf8", "-m", MODULE, "--directory", fixture, "--desktop", desktop],
+            desktop,
+        )
+        until = time.monotonic() + 12
+        while not (fixture / "ready.json").exists():
+            assert_private_desktop(desktop)
+            check()
+            if launcher.poll() is not None:
+                raise Conflict("Fixture exited before readiness")
+            if time.monotonic() > until:
+                raise TimeoutError("Fixture readiness deadline exhausted")
+            time.sleep(0.03)
+        bind_ready()
+        check()
+        yield OwnedBackgroundWindow(
+            binding=binding,
+            resource_key=hashlib.sha256(str(fixture).encode("utf-8")).hexdigest(),
+            check_owner=owner_check,
+            policy=fixture_policy(ready),
+            close=close,
+        )
+    finally:
+        try:
+            close()
+        finally:
+            if launcher is not None:
+                launcher.close()

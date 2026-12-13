@@ -161,14 +161,14 @@ test('a failed card can request a revised draft without retrying or sending inpu
   expect(replannedRun).not.toBe(originalRun);
   await expect(page.getByRole('region',{name:'步骤进度'})).toContainText('2/2 步');
   expect(starts).toBe(2);
-  const stopped = await (await request.get('/api/runs/'+originalRun,{headers:{'X-AgentOS-Session':session_token}})).json();
+  const stopped = await (await request.get('/api/runs/'+originalRun,{headers:{'X-FlowCraft-Session':session_token}})).json();
   expect(stopped.status).toBe('FAILED');
   expect(stopped.purpose_document.nodes[0].subflow.nodes[1].id).toBe('missing');
 });
 
 test('selects a table at the checkpoint and retains the revision in the same run', async ({page,request})=>{
   const {workspace,session_token} = await (await request.get('/api/bootstrap')).json();
-  const headers = {'X-AgentOS-Session':session_token,'X-AgentOS-Local':'1'};
+  const headers = {'X-FlowCraft-Session':session_token,'X-FlowCraft-Local':'1'};
   const suffix = randomUUID().slice(0,8);
   const source = `reports-${suffix}.json`;
   const target = `selected-${suffix}.csv`;
@@ -321,7 +321,7 @@ test('places the verified extraction inside the purpose card that owns its input
   expect(admission.status()).toBe(202);
   const {run_id} = await admission.json();
   await expect(page.locator('.studio-run-strip .run-status')).toHaveText('已完成',{timeout:35000});
-  const result = await (await request.get('/api/runs/'+run_id,{headers:{'X-AgentOS-Session':session_token}})).json();
+  const result = await (await request.get('/api/runs/'+run_id,{headers:{'X-FlowCraft-Session':session_token}})).json();
   const [extraction] = result.plan_revisions[0].added_steps;
   const task = page.getByTestId('task-runtime:'+extraction);
   await expect(page.locator('.studio-run-strip .studio-progress').first()).toContainText('1/1 节点');

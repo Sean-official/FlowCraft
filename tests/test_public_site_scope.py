@@ -3,9 +3,9 @@ from ipaddress import IPv4Address
 
 import pytest
 
-from agentos.browser import public_https
-from agentos.browser.errors import PublicPageUnavailable
-from agentos.browser.url_policy import PublicSiteBlocked, PublicSiteScope
+from flowcraft.browser import public_https
+from flowcraft.browser.errors import PublicPageUnavailable
+from flowcraft.browser.url_policy import PublicSiteBlocked, PublicSiteScope
 
 
 @pytest.mark.parametrize(('entry', 'expected', 'allowed', 'blocked'), [

@@ -207,11 +207,11 @@ export function readDocument({mode, origin, siteScope, scopeValue, searchEnabled
       row.focused = document.activeElement === element;
       const placeholder = clean(element.placeholder, 180);
       if (placeholder) row.placeholder = placeholder;
-      if (globalThis.agentosFilledQueryControl === element && element.value === query) row.query_filled = true;
+      if (globalThis.flowcraftFilledQueryControl === element && element.value === query) row.query_filled = true;
     } else if (mode === 'live' && !risk && !href && (searchIcon || tag === 'button' || ['button', 'submit'].includes(element.type)
         || declaredRole === 'button') && (element.type === 'submit' && element.form || searchLabel(row.label) || searchButton(element))) {
       row.query_trigger = true;
-      const filled = globalThis.agentosFilledQueryControl;
+      const filled = globalThis.flowcraftFilledQueryControl;
       if (filled?.isConnected && queryControl(filled) && filled.value === query && root.contains(filled)) {
         const form = element.form || element.closest('form');
         if (form ? form === filled.form : !filled.form && element.parentElement === filled.parentElement) {
@@ -307,23 +307,23 @@ export function readDocument({mode, origin, siteScope, scopeValue, searchEnabled
     const current = describeTarget(target.element);
     return signature(current) === target.signature ? current : null;
   }
-  globalThis.agentosObservedTarget = index => {
+  globalThis.flowcraftObservedTarget = index => {
     const current = inspect(index);
     return current && {row: current.row, point: current.point, newTab: current.newTab, choice: !!current.choice,
       search: current.search};
   };
-  globalThis.agentosClickObserved = index => {
+  globalThis.flowcraftClickObserved = index => {
     const current = inspect(index);
     const element = targets[index]?.element;
     if (mode !== 'live' || !current || current.row.blocked || typeof element.click !== 'function') return null;
-    const filled = globalThis.agentosFilledQueryControl;
+    const filled = globalThis.flowcraftFilledQueryControl;
     const submittedQuery = current.row.query_submit || current.row.query_trigger && filled?.isConnected && queryControl(filled)
       && filled.value === query && root?.contains(filled) && (element.form && element.form === filled.form
         || !element.form && (searchLabel(current.row.label) || searchButton(element)));
     element.click();
     return {submittedQuery: !!submittedQuery};
   };
-  globalThis.agentosPrepareQuery = ({index, press}) => {
+  globalThis.flowcraftPrepareQuery = ({index, press}) => {
     const current = inspect(index);
     const element = targets[index]?.element;
     if (!current?.row.query_input || current.row.blocked || (press && !current.row.query_filled)) return 'stale';
@@ -338,10 +338,10 @@ export function readDocument({mode, origin, siteScope, scopeValue, searchEnabled
     document.execCommand('insertText', false, query);
     if ((modalFor() || document.body) !== root || !describe(element)?.row.query_input
         || document.activeElement !== element || element.value !== query) return 'unverified';
-    globalThis.agentosFilledQueryControl = element;
+    globalThis.flowcraftFilledQueryControl = element;
     return 'ready';
   };
-  globalThis.agentosChooseOption = index => {
+  globalThis.flowcraftChooseOption = index => {
     const current = inspect(index);
     if (!current?.choice || current.row.blocked) return false;
     const select = targets[index].element.closest('select');
@@ -393,17 +393,17 @@ export function readDocument({mode, origin, siteScope, scopeValue, searchEnabled
 }
 
 export function inspectTarget(index) {
-  return globalThis.agentosObservedTarget?.(index) || null;
+  return globalThis.flowcraftObservedTarget?.(index) || null;
 }
 
 export function chooseOption(index) {
-  return globalThis.agentosChooseOption?.(index) === true;
+  return globalThis.flowcraftChooseOption?.(index) === true;
 }
 
 export function clickObserved(index) {
-  return globalThis.agentosClickObserved?.(index) ?? null;
+  return globalThis.flowcraftClickObserved?.(index) ?? null;
 }
 
 export function prepareQuery(args) {
-  return globalThis.agentosPrepareQuery?.(args) ?? 'stale';
+  return globalThis.flowcraftPrepareQuery?.(args) ?? 'stale';
 }

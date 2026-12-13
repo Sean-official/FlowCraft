@@ -6,11 +6,11 @@ import uuid
 
 import pytest
 
-from agentos.execution.file_policy import Conflict, Denied, FilePolicy, ReplayBlocked
-from agentos.execution.action_ledger import Ledger
-from agentos.workflows.definition import load_spec
-from agentos.workflows.runner import decide_workflow, resume_workflow, run_workflow, workflow_status, write_json
-from agentos.workspace.workflow_files import load_cli_workflow
+from flowcraft.execution.file_policy import Conflict, Denied, FilePolicy, ReplayBlocked
+from flowcraft.execution.action_ledger import Ledger
+from flowcraft.workflows.definition import load_spec
+from flowcraft.workflows.runner import decide_workflow, resume_workflow, run_workflow, workflow_status, write_json
+from flowcraft.workspace.workflow_files import load_cli_workflow
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / 'tests/fixtures/copy-and-verify.json'
@@ -70,7 +70,7 @@ def test_approve_then_continue_in_fresh_process_does_not_repeat_completed_node(t
     decision_id = str(uuid.uuid4())
     approve(report, directory, decision_id=decision_id)
     approve(report, directory, decision_id=decision_id)  # Duplicate delivery is idempotent.
-    result = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'agentos', 'workflow-resume', str(directory)],
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'flowcraft', 'workflow-resume', str(directory)],
                             capture_output=True, text=True, encoding='utf-8', timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
     resumed = json.loads(result.stdout)['report']
@@ -142,7 +142,7 @@ def test_unknown_write_intent_remains_blocked_after_recovery(setup):
 
 
 def test_verified_action_after_checkpoint_gap_is_reused_without_second_write(setup, monkeypatch):
-    import agentos.workflows.runner as module
+    import flowcraft.workflows.runner as module
     workspace, report, directory = setup
     approve(report, directory)
     original = module.read_artifact
@@ -168,8 +168,8 @@ def test_process_death_between_nodes_recovers_from_sqlite_checkpoint(tmp_path):
     directory = tmp_path / 'runs' / run_id
     code = '''import os, sys
 from pathlib import Path
-from agentos.workflows.definition import load_spec
-from agentos.workflows.runner import run_workflow
+from flowcraft.workflows.definition import load_spec
+from flowcraft.workflows.runner import run_workflow
 def event(kind, **details):
     if kind == 'node_started' and details.get('node') == 'copy':
         os._exit(73)
@@ -202,9 +202,9 @@ def test_real_process_death_during_copy_publication(tmp_path, crash_stage):
     directory = tmp_path / 'runs' / run_id
     code = '''import os, sys
 from pathlib import Path
-from agentos.execution.action_ledger import Ledger
-from agentos.workflows.definition import load_spec
-from agentos.workflows.runner import run_workflow
+from flowcraft.execution.action_ledger import Ledger
+from flowcraft.workflows.definition import load_spec
+from flowcraft.workflows.runner import run_workflow
 stage = sys.argv[5]
 original = Ledger.finish
 def finish(self,p,state,result):

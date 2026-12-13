@@ -95,7 +95,7 @@ export function artifactFilename(path:string) {
 }
 
 export function isManagedArtifactPath(path:string) {
-  return path.split(/[\\/]/).includes('.agentos-artifacts');
+  return path.split(/[\\/]/).includes('.flowcraft-artifacts');
 }
 
 export function artifactDownloadName(filename:string,label:string) {

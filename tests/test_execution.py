@@ -3,9 +3,9 @@ import time
 
 import pytest
 
-from agentos.execution.file_policy import ApprovalRequired, Conflict, Denied, FilePolicy, ReplayBlocked, Unsupported, fingerprint
-from agentos.execution.file_publication import ApiCopyBackend, GuardedCopyExecutor
-from agentos.execution.action_ledger import Ledger
+from flowcraft.execution.file_policy import ApprovalRequired, Conflict, Denied, FilePolicy, ReplayBlocked, Unsupported, fingerprint
+from flowcraft.execution.file_publication import ApiCopyBackend, GuardedCopyExecutor
+from flowcraft.execution.action_ledger import Ledger
 
 
 @pytest.fixture
