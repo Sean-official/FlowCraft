@@ -72,9 +72,9 @@ _FILE_ERRORS = (OSError, Denied, Conflict)
 _IMAGE_TYPES = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
                 'gif': 'image/gif', 'webp': 'image/webp', 'bmp': 'image/bmp'}
 _TOOL_CACHE_PATH = re.compile(
-    r'[A-Za-z][A-Za-z0-9_]{0,47}(?:(?:-text|-cu)?\.[a-z0-9]{1,12}|/output\.(?:xlsx|csv|docx|pdf))'
+    r'[A-Za-z][A-Za-z0-9_]{0,47}(?:(?:-text|-cu)?(?:-r[1-9][0-9]*)?\.[a-z0-9]{1,12}|/output\.(?:xlsx|csv|docx|pdf))'
 )
-_REUSABLE_CACHE_PATH = re.compile(r'([A-Za-z][A-Za-z0-9_]{0,47})\.[a-z0-9]{1,12}')
+_REUSABLE_CACHE_PATH = re.compile(r'([A-Za-z][A-Za-z0-9_]{0,47})(?:-r[1-9][0-9]*)?\.[a-z0-9]{1,12}')
 _REUSE_LIMIT = 20
 _HISTORY_LIMIT = 20
 _CLEANUP_LIMIT = 100
@@ -493,18 +493,35 @@ class DeliveryStore:
         # The original report is the ordering evidence when its ordinal is missing.
         return (candidate['finished_utc'] or finished) > current['finished_utc']
 
+    def _delivery_plan(self, manifest, report):
+        """Resolve the same declarations used to capture this run, including paused edits."""
+        run_id = manifest['run_id']
+        spec = load_spec(self._run_file(run_id, 'workflow.json'))
+        if spec.digest != manifest['version']:
+            raise Conflict('Frozen workflow changed before archive retry')
+        if report.get('edit_revision'):
+            from flowcraft.execution.control import RuntimeControl
+            from flowcraft.workflows.paused_edit import effective_manifest
+            from flowcraft.workflows.replanning import revisions
+            control = RuntimeControl(self.runs_root / run_id, create=False)
+            history = revisions.load_history(control, manifest)
+            spec = revisions.rebuild_execution_graph(spec, history)
+            manifest = effective_manifest(manifest, history)
+            if (manifest.get('edit_revision') != report['edit_revision']
+                    or revisions.summarize_history(history) != report.get('plan_revisions')):
+                raise Conflict('Archived run and revision history disagree')
+        return manifest, spec
+
     def retry(self, run_id):
         """Retry capture of the original report's verified outputs without executing it."""
         run_id = _uuid(run_id)
         manifest = self._manifest(run_id)
+        report = self._report(manifest)
+        manifest, spec = self._delivery_plan(manifest, report)
         if not manifest.get('delivery_archive'):
             raise tagged(Conflict('Run predates delivery archiving'), 'DELIVERY_UNAVAILABLE')
-        report = self._report(manifest)
         if report['status'] != 'SUCCEEDED':
             raise Conflict('Only a successful run can retry archiving')
-        spec = load_spec(self._run_file(run_id, 'workflow.json'))
-        if spec.digest != manifest['version']:
-            raise Conflict('Frozen workflow changed before archive retry')
         from flowcraft.workflows.purpose.execution_plan import run_deliverables
         declarations = run_deliverables(spec, manifest)
         if not declarations:
@@ -572,11 +589,13 @@ class DeliveryStore:
             if run is not None:
                 return self._view(db, run)
         state = 'none'
-        definitions = json.loads(self._run_file(run_id, 'workflow.json').read_bytes()).get('deliverables')
+        report = self._report(manifest)
+        manifest, spec = self._delivery_plan(manifest, report)
+        definitions = spec.deliverables
         if definitions:
             state = 'unavailable'
             if manifest.get('delivery_archive'):
-                state = 'failed' if self._report(manifest)['status'] == 'SUCCEEDED' else 'pending'
+                state = 'failed' if report['status'] == 'SUCCEEDED' else 'pending'
         return {'run_id': run_id, 'workflow_id': manifest.get('workflow_id'), 'state': state,
                 'pinned': False, 'is_latest': False, 'can_retry': state == 'failed', 'items': []}
 
@@ -731,12 +750,13 @@ class DeliveryStore:
     def _terminal(self, db, run_id):
         try:
             manifest = self._manifest(run_id)
-            status = self._report(manifest)['status']
+            report = self._report(manifest)
+            status = report['status']
         except (*_FILE_ERRORS, KeyError, ValueError, TypeError):
             return False
         if status not in _TERMINAL:
             return False
-        if status == 'SUCCEEDED' and manifest.get('delivery_archive'):
+        if status == 'SUCCEEDED' and report.get('delivery_archive', manifest.get('delivery_archive')):
             run = self._registered_run(db, run_id)
             # Original verified outputs may still be needed by archive retry.
             if run is None or run['state'] in {'pending', 'failed'}:

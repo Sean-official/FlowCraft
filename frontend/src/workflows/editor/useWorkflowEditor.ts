@@ -2,7 +2,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {addEdge,applyNodeChanges,applyEdgeChanges,useEdgesState,useNodesState} from '@xyflow/react';
 import type {Connection,NodeChange,EdgeChange,OnDelete,Viewport,XYPosition} from '@xyflow/react';
 import {ApiError,api,setSessionToken} from '../../shared/api';
-import {emptyLayout,workflowFileRef} from './editing';
+import {emptyLayout,retainedPositions,retainedSubflows,workflowFileRef} from './editing';
 import {stable} from '../../shared/stable';
 import {hasLayoutSaveConflict,readWorkspaceWorkflow,useWorkflowFile} from './useWorkflowFile';
 import {CanvasHistory} from './canvasHistory';
@@ -19,7 +19,7 @@ import type {Bootstrap,WorkspaceEntryAction,WorkspaceEntryChange} from '../../wo
 import type {CanvasLayout,OutputRef,SubflowLayout,WorkflowDeliverable} from '../types';
 import type {ContentKind} from '../content';
 import type {Failure} from '../../shared/failures';
-import type {Run,RunAuthorization,RunSummary} from '../../runs/types';
+import type {Run,RunAuthorization,RunCheckpoint,RunSummary} from '../../runs/types';
 import type {ToolName} from '../tools';
 import {emptyPurposeWorkflow} from '../purpose/graph';
 import {installPurposeCatalog} from '../purpose/operationCatalog';
@@ -28,9 +28,9 @@ import {canvasEdge,canvasNode,downstreamOf,emptyGoal,initialPosition,referencePr
 import type {AuthoringReply,FlowEdge,FlowNode,Suggestion} from '../legacy/authoring';
 import {outputsFor} from '../legacy/outputs';
 import {nextName} from '../names';
-const liveStates=new Set(['QUEUED','RUNNING','CANCELLING']);
-const editLockStates=new Set([...liveStates,'WAITING_APPROVAL','INTERRUPTED']);
-type EditorOperation='document'|'validate'|'run'|'continue';
+const liveStates=new Set(['QUEUED','RUNNING','PAUSING','CANCELLING']);
+const editLockStates=new Set([...liveStates,'PAUSED','WAITING_APPROVAL','INTERRUPTED']);
+type EditorOperation='document'|'validate'|'run'|'continue'|'pause';
 type GoalSeed={goal?:string;completion?:string;kind?:ContentKind};
 const staleSuggestion='工作流已改变，请按当前画布重新生成建议。';
 export const PURPOSE_SUGGESTION_STALE='WORKFLOW_SUGGESTION_STALE';
@@ -59,23 +59,6 @@ function graphNodes(workflow:V3WorkflowSpec,layout:CanvasLayout){
 type PurposeCanvasEdit = Partial<Pick<CanvasLayout,'positions'|'subflows'>>&{
   group?:string;
 };
-
-function retainedPositions(workflow:PurposeWorkflowSpec,positions:CanvasLayout['positions']){
-  const ids=new Set(workflow.nodes.map(node=>node.id));
-  return Object.fromEntries(Object.entries(positions).filter(([id])=>ids.has(id)));
-}
-
-function retainedSubflows(workflow:PurposeWorkflowSpec,layouts:Record<string,SubflowLayout>){
-  const entries:[string,SubflowLayout][]=[];
-  for(const node of workflow.nodes){
-    if(node.kind!=='purpose'||!node.subflow||!Object.hasOwn(layouts,node.id))continue;
-    const layout=layouts[node.id],steps=new Set(node.subflow.nodes.map(step=>step.id));
-    const positions=Object.fromEntries(Object.entries(layout.positions).filter(([step])=>
-      steps.has(step)));
-    entries.push([node.id,{origin:layout.origin,positions}]);
-  }
-  return Object.fromEntries(entries);
-}
 
 function beforePurposeAdoption(workflow:PurposeWorkflowSpec,local:CanvasLayout,saved:CanvasSnapshot<PurposeWorkflowSpec>,
   parent:string|null,preview?:SubflowLayout):CanvasSnapshot<PurposeWorkflowSpec>{
@@ -132,6 +115,7 @@ export function useWorkflowEditor(){
   const polls=useRef(new Map<string,Promise<void>>());
   const createRequest=useRef<{key:string;requestId:string}|null>(null);
   const runRequest=useRef<{key:string;body:Record<string,unknown>}|null>(null);
+  const pauseRequest=useRef<{key:string;requestId:string}|null>(null);
   const modelResumeRequest=useRef<{key:string;requestId:string}|null>(null);
   const planResumeRequest=useRef<{key:string;requestId:string}|null>(null);
   const [modelContinuation,setModelContinuation]=useState<{runId:string;failure?:Failure}|null>(null);
@@ -285,7 +269,7 @@ export function useWorkflowEditor(){
       reads.applied=sequence;
       reads.preview=result.preview_cursor&&result.desktop_preview?{cursor:result.preview_cursor,frame:result.desktop_preview}:undefined;
       setRuns(previous=>{
-        const status=previous[id]?.status==='CANCELLING'&&['QUEUED','RUNNING'].includes(result.status)?'CANCELLING':result.status;
+        const status=previous[id]?.status==='CANCELLING'&&['QUEUED','RUNNING','PAUSING'].includes(result.status)?'CANCELLING':result.status;
         return {...previous,[id]:{...result,status}};
       });
       const modelKind=modelRunFailure(result)?.kind;
@@ -313,6 +297,13 @@ export function useWorkflowEditor(){
     polls.current.set(id,polling);
     return polling;
   },[readRun,refreshHistory,setError]);
+
+  const reloadRun=useCallback(async(id:string)=>{
+    const result=await readRun(id);
+    if(liveStates.has(result.status))void watchRun(id);
+    else void refreshHistory();
+    return result;
+  },[readRun,watchRun,refreshHistory]);
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -737,7 +728,7 @@ export function useWorkflowEditor(){
     }finally{finish();}
   };
   const cancel=async()=>{
-    if(!run||run.format_retired||cancelPendingRef.current)return;
+    if(!run||run.format_retired||cancelPendingRef.current||operationRef.current)return;
     const id=run.run_id;
     cancelPendingRef.current=true;setCancelPending(true);setError('');
     try{
@@ -748,28 +739,46 @@ export function useWorkflowEditor(){
       else{await readRun(id);void refreshHistory();}
     }catch(error){setError(error);}finally{cancelPendingRef.current=false;setCancelPending(false);}
   };
+  const pause=async()=>{
+    if(!run||run.status!=='RUNNING'||run.format_retired||operationRef.current||cancelPendingRef.current)return;
+    const {run_id:id,version}=run;
+    const finish=begin('pause');setError('');
+    const key=stable([id,version,run.checkpoint_id]);
+    if(pauseRequest.current?.key!==key)pauseRequest.current={key,requestId:crypto.randomUUID()};
+    try{
+      const result=await api<Pick<Run,'status'>>(`runs/${id}/pause`,{version,request_id:pauseRequest.current.requestId});
+      pauseRequest.current=null;
+      const reads=runReads.current.get(id);
+      if(reads)reads.applied=reads.issued;
+      setRuns(previous=>previous[id]&&['QUEUED','RUNNING'].includes(previous[id].status)
+        ?{...previous,[id]:{...previous[id],status:result.status}}:previous);
+      await reloadRun(id);
+    }catch(error){
+      const refreshed=await reloadRun(id).catch(()=>null);
+      if(refreshed?.status==='PAUSING'||refreshed?.status==='PAUSED'){
+        pauseRequest.current=null;
+        return;
+      }
+      if(error instanceof ApiError&&error.status>=400&&error.status<500)pauseRequest.current=null;
+      setError(error);
+    }finally{finish();}
+  };
   const continueRun=async(id:string,action:'approval'|'resume',body:unknown,retryModel=false)=>{
     const finish=begin('continue');setError('');
     if(retryModel)setModelContinuation({runId:id});
     let submitted=false;
-    const refreshRun=async()=>{
-      const result=await readRun(id);
-      if(liveStates.has(result.status))void watchRun(id);
-      else void refreshHistory();
-      return result;
-    };
     try{
       await api(`runs/${id}/${action}`,body);
       submitted=true;setReviewRunId(null);
-      await refreshRun();
+      await reloadRun(id);
       if(retryModel){modelResumeRequest.current=null;setModelContinuation(null);}
     }catch(error){
       if(!retryModel){
-        if(action==='resume'&&run?.plan_decision)await refreshRun().catch(()=>null);
+        if(action==='resume')await reloadRun(id).catch(()=>null);
         setError(error);return;
       }
       const rejected=!submitted&&error instanceof ApiError&&error.status>=400&&error.status<500;
-      const refreshed=await refreshRun().catch(()=>null);
+      const refreshed=await reloadRun(id).catch(()=>null);
       const advanced=refreshed&&(refreshed.status!==run?.status||refreshed.checkpoint_id!==run?.checkpoint_id
         ||refreshed.runtime?.model_calls!==run?.runtime?.model_calls);
       const confirmed=refreshed&&(submitted||(!rejected&&advanced));
@@ -783,16 +792,13 @@ export function useWorkflowEditor(){
     if(!run?.pending_approval||run.format_retired||operationRef.current)return;
     await continueRun(run.run_id,'approval',{version:run.version,action_digest:run.pending_approval.digest,allowed,decision_id:crypto.randomUUID()});
   };
-  const resume=async(choice?:string)=>{
-    if(!run?.checkpoint_id||run.format_retired||operationRef.current)return;
-    const binding={version:run.version,checkpoint_id:run.checkpoint_id};
-    if(choice===undefined){
-      await continueRun(run.run_id,'resume',{...binding,request_id:crypto.randomUUID()});
-      return;
-    }
+  const resume=async(choice?:string,revised?:RunCheckpoint)=>{
+    if(!run?.checkpoint_id||run.format_retired||operationRef.current||cancelPendingRef.current)return;
+    const binding=revised??{version:run.version,checkpoint_id:run.checkpoint_id};
     const decision=run.plan_decision;
-    if(!decision||(!decision.options?.includes(choice)&&!(decision.kind==='browser_archive'&&decision.decline_option===choice)))return;
-    const selected={...binding,plan_choice:choice,plan_revision:decision.revision};
+    if(choice!==undefined&&(!decision||
+      (!decision.options?.includes(choice)&&!(decision.kind==='browser_archive'&&decision.decline_option===choice))))return;
+    const selected=choice===undefined?binding:{...binding,plan_choice:choice,plan_revision:decision!.revision};
     const key=stable({run_id:run.run_id,...selected});
     if(planResumeRequest.current?.key!==key)planResumeRequest.current={key,requestId:crypto.randomUUID()};
     await continueRun(run.run_id,'resume',{...selected,request_id:planResumeRequest.current.requestId});
@@ -951,10 +957,12 @@ export function useWorkflowEditor(){
     setValidation(null);
   }
   return {boot,updateDesktopCatalog,name,spec,nodes,edges,selected,setSelected,validation,validationProblem:validationProblem?.canvas===canvasVersion.current?validationProblem:null,
-    run,currentRun,activeFileRun,viewingHistory,historyGraph,returnToFile,
+    run,currentRun,activeFileRun,viewingHistory,historyGraph,returnToFile,reloadRun,reportError:setError,inspectCurrentRun:()=>{
+      if(run){runSelection.current++;setSelectedRunId(run.run_id);}
+    },
     checking,running,error,issue,runIssue,notice,fitKey,history,fileHistory,reviewOpen:!!run&&reviewRunId===run.run_id,setReviewOpen,workspaceFile,columnsFor,
     workflowId,fileRevision:files.saved?.revision,saveState:files.saveState,saveError:files.saveError,retryWorkspaceSave,flushWorkspace,setDefaultDirectory:files.setDefaultDirectory,
-    cancelPending,busy,documentBusy,editingLocked,fileInput,current,displayNodes,newTask,loadRun,onNodesChange,onEdgesChange,onConnect,onDelete,validate,execute,cancel,decide,resume,
+    cancelPending,pausePending:operation==='pause',busy,documentBusy,editingLocked,fileInput,current,displayNodes,newTask,loadRun,onNodesChange,onEdgesChange,onConnect,onDelete,validate,execute,cancel,pause,decide,resume,
     modelContinuationKind,continueModel:modelContinuationKind?continueModel:undefined,
     modelContinuePending:!!modelResumeState&&!modelResumeState.failure,
     modelContinueIssue:modelResumeState?.failure,

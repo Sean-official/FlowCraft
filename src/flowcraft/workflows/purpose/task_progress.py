@@ -13,7 +13,7 @@ def freeze_requirements(workflow, frozen, deliveries):
 
 def task_progress(requirements, report, *, archive_state=None):
     """Check declared evidence. This makes no claim about unstated business goals."""
-    active = report["status"] in {"RUNNING", "QUEUED", "CANCELLING", "WAITING_APPROVAL"}
+    active = report["status"] in {"RUNNING", "QUEUED", "CANCELLING", "WAITING_APPROVAL", "PAUSING", "PAUSED"}
     items = []
     for requirement in requirements:
         step, port = requirement["step"], requirement["port"]

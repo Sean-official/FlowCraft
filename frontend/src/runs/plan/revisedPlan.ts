@@ -39,6 +39,7 @@ export function buildRevisedPlan(workflow: PurposeWorkflowSpec, revisions: PlanR
   const revisedParents = new Set<string>();
   let topLevelChanged = false;
   for (const revision of revisions) {
+    if (revision.superseded) continue;
     if (revision.previous_tool === 'data.transform' && revision.replacement_tool === 'json.select') {
       const origin = trace?.steps[revision.node_id];
       const replace = <T extends PurposeGraphNode>(node:T):T|PurposeFixedNode => {

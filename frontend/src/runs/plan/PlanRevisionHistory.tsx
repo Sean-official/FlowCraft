@@ -7,9 +7,14 @@ export default function PlanRevisionHistory({run}: {run:Run}) {
   return <section className="studio-run-outputs" aria-label="运行中的计划调整">
     <h3>运行中的计划调整</h3>
     {run.plan_revisions.map((change,index)=>{
+      if(change.method==='manual_edit')return <details key={change.revision} className="node-verification">
+        <summary>第 {index+1} 次调整 · 暂停后编辑</summary>
+        <p>{change.reason}</p>
+      </details>;
       const step = resolveRunStep(run,change.node_id);
       return <details key={change.revision} className="node-verification">
         <summary>第 {index+1} 次调整{step&&` · ${step.label}`}</summary>
+        {change.superseded&&<p>已由后续调整替换。</p>}
         <p>{change.reason}</p>
         {change.selected!==undefined&&change.method!=='browser.archive'&&<p>本次选择 · {formatRecordGroupName(change.selected)}</p>}
         <PlanEvidence run={run} step={change.node_id} digest={change.evidence_sha256}/>

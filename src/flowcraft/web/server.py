@@ -38,11 +38,12 @@ from flowcraft.workflows.definition import (
     WorkflowInvalid,
     validate_workflow,
 )
-from flowcraft.workflows.runner import (active_workflow_run, browser_collection_steps, cancel_workflow, content_step_ids, decide_workflow,
-                              has_live_executor, prepare_workflow, public_browser_grant, requires_workflow_route_review, resumable_unknown_model,
-                              resumable_unsent_model, resume_workflow,
-                              run_workflow, saved_run, uses_public_browser, workflow_status, workspace_file_lock,
-                              write_json)
+from flowcraft.workflows.runner import (
+    active_workflow_run, browser_collection_steps, cancel_workflow, content_step_ids, decide_workflow,
+    has_live_executor, pause_workflow, prepare_workflow, public_browser_grant, requires_workflow_route_review,
+    resumable_unknown_model, resumable_unsent_model, resume_workflow, run_workflow, saved_run, uses_public_browser,
+    workflow_status, workspace_file_lock, write_json,
+)
 from flowcraft.workflows.run_history import report_matches_manifest, workspace_manifests
 from flowcraft.execution.control import (
     DEFAULT_GOAL_BUDGET, RequestStore, RuntimeControl, RunCancelled, BudgetExceeded, control_directory,
@@ -73,14 +74,15 @@ from flowcraft.computer.installed_apps import AppDiscoveryError, discover_system
 from flowcraft.computer.protocol import CLOSED_WINDOW_STOPS
 from flowcraft.execution.failures import failure_for,http_failure,tagged
 from flowcraft.web.api_models import (
-    ApprovalRequest, BackgroundApprovalRequest, CancelRequest, ProjectCreateRequest,
-    PurposeAuthoringRequest, PurposeAuthoringResult, PurposeRouteAlternative,
+    ApprovalRequest, BackgroundApprovalRequest, CancelRequest, PauseRequest, PausedEditPreviewRequest, PausedEditRequest,
+    ProjectCreateRequest, PurposeAuthoringRequest, PurposeAuthoringResult, PurposeRouteAlternative,
     ResumeRequest, RunRequest, SavedAuthoringRequest, WorkflowSelection,
 )
 from flowcraft.web.purpose_validation import project_purpose_failure
 from flowcraft.web.workspace_tables import WorkspaceTableColumns, WorkspaceTableRequest, read_workspace_table_columns
 
 IMAGE_TYPES = {'png':'image/png','jpeg':'image/jpeg','webp':'image/webp','gif':'image/gif','bmp':'image/bmp'}
+EXECUTING_RUN_STATES = {'QUEUED', 'RUNNING', 'PAUSING', 'CANCELLING'}
 
 
 def saved_execution_routes(run_dir, node_ids):
@@ -250,7 +252,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             return problem_response(403,'本地确认会话已失效，请刷新页面')
         if request.method not in {'GET', 'HEAD'} and request.headers.get('x-flowcraft-local') != '1':
             return problem_response(403,'缺少本地操作标记')
-        if request.method == 'POST' and (path.endswith(('/approval', '/resume','/cancel'))
+        if request.method == 'POST' and (path.endswith(('/approval', '/resume', '/cancel', '/pause',
+                                                       '/paused-edit', '/paused-edit/preview'))
                                        or path in {'/api/authoring/suggest', '/api/authoring/purposes', '/api/validate',
                                                    '/api/runs', '/api/workspace/table-columns'}
                                        or (project_creator is not None and path == '/api/projects/create')):
@@ -771,10 +774,11 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 raise HTTPException(404, '运行报告与冻结清单不一致')
             if job['status'] in {'QUEUED', 'RUNNING','CANCELLING','INTERRUPTED'}:
                 if has_live_executor(run_dir):
-                    job['status'] = 'RUNNING'
+                    if job['status'] != 'CANCELLING':
+                        job['status'] = 'RUNNING'
                 else:
                     job['status'] = 'NEEDS_REVIEW' if requires_workflow_route_review(run_dir, spec) else 'INTERRUPTED'
-            if (job['status'] not in {'RUNNING', 'NEEDS_REVIEW'} and (run_dir/'runtime.sqlite3').is_file()
+            if (job['status'] not in {'RUNNING', 'PAUSING', 'CANCELLING', 'NEEDS_REVIEW'} and (run_dir/'runtime.sqlite3').is_file()
                     and RuntimeControl(run_dir, create=False).setting('cancelled')):
                 job['status']='CANCELLED'
             for key in ('workflow_id', 'workflow_file', 'editing'):
@@ -787,7 +791,6 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 job['purpose_document'] = authored.model_dump(mode='json')
             elif purpose_mode:
                 job['format_retired'] = True
-            job['events'] = saved_execution_routes(run_dir,{node.id for node in spec.nodes})
             if job.get('editing'):
                 try:
                     layout_path = run_dir / 'canvas-layout.json'
@@ -797,12 +800,16 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                         job['editing_layout'] = checked_layout(layout, authored or spec).model_dump(mode='json')
                 except (OSError, ValueError):
                     pass  # Historical runs without a readable layout can still be viewed.
+            if authored is not None:
+                from flowcraft.workflows.paused_edit import project_edited_run
+                project_edited_run(run_dir, job)
+            job['events'] = saved_execution_routes(run_dir, {node['id'] for node in job['workflow']['nodes']})
             return job
-        except (OSError, ValueError, RuntimeError, KeyError):
+        except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error):
             raise HTTPException(404, '未找到有效的持久化执行记录') from None
 
     def ensure_idle():
-        if any(j['status'] in {'QUEUED', 'RUNNING','CANCELLING'} for j in jobs.values()):
+        if any(j['status'] in EXECUTING_RUN_STATES for j in jobs.values()):
             raise HTTPException(409, '当前已有工作流在执行')
 
     def require_current_run(job):
@@ -810,7 +817,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             raise problem(409, tagged(Conflict('Run uses a retired workflow format'), 'WORKFLOW_VERSION_RETIRED'),
                           '此运行属于已退役格式，请用原版本核对待决效果。')
 
-    def execute(run_id, spec, *, resume=False, checkpoint_id=None, retry_unsent_model=False,
+    def execute(run_id, spec, *, resume=False, paused_resume=False, checkpoint_id=None, retry_unsent_model=False,
                 retry_unknown_model=None, expected_model_calls=None, plan_choice=None, plan_revision=None):
         def on_event(kind, **details):
             with lock:
@@ -819,6 +826,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                     job['outputs'][details['node']] = details['output']
                     return
                 job['events'].append({'kind': kind, **details})
+                if kind == 'run_resumed' and job['status'] == 'QUEUED':
+                    job['status'] = 'RUNNING'
                 if kind == 'plan_revised':
                     revision = details['revision']
                     job['schedule'] = details['schedule']
@@ -849,8 +858,12 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                                       'search_offered', 'search_filled', 'search_submitted_url', 'search_result_url',
                                       'search_detail', 'network') if key in details})
         with lock:
-            jobs[run_id]['status'] = 'RUNNING'
-            jobs[run_id].pop('content_model_progress', None)
+            job = jobs[run_id]
+            if job['status'] == 'CANCELLED':
+                return
+            if job['status'] == 'QUEUED' and not paused_resume:
+                job['status'] = 'RUNNING'
+            job.pop('content_model_progress', None)
         try:
             capabilities = current_capabilities()
             if resume:
@@ -872,6 +885,10 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                                          computer_capabilities=capabilities, content_gateway=content_gateway,
                                          browser_collection=browser_collection)
             with lock:
+                if report['status'] == 'PAUSED':
+                    # Read the durable state on the next request, including any cancellation that raced with this pause.
+                    jobs.pop(run_id, None)
+                    return
                 current_action=jobs[run_id].get('current_action')
                 if 'plan_decision' not in report:
                     jobs[run_id].pop('plan_decision', None)
@@ -880,6 +897,17 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                     jobs[run_id]['current_action']=current_action
         except Exception as error:
             with lock:
+                if paused_resume:
+                    # The worker may have failed before claiming the paused checkpoint.
+                    jobs.pop(run_id, None)
+                    try:
+                        persisted = get_job(run_id)
+                    except HTTPException:
+                        return
+                    if persisted['status'] == 'PAUSED':
+                        persisted.update(failure=failure_for(error), error_type=type(error).__name__)
+                        jobs[run_id] = persisted
+                    return
                 jobs[run_id]['status'] = ('NEEDS_REVIEW' if isinstance(error, ReplayBlocked) else
                                           'CANCELLED' if isinstance(error,RunCancelled) else
                                           'BUDGET_EXCEEDED' if isinstance(error,BudgetExceeded) else
@@ -1039,7 +1067,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 raise HTTPException(403, '查看目标运行结果需要当前本地操作者会话')
             directory=runs_root/str(run_id)
             live = None
-            if (job['status'] == 'RUNNING' and (directory / 'artifact-handoffs').is_dir()
+            if (job['status'] in {'RUNNING', 'PAUSING'} and (directory / 'artifact-handoffs').is_dir()
                     and secrets.compare_digest(request.headers.get('x-flowcraft-session',''),session_token)):
                 from flowcraft.computer.task_service import BASE
                 from flowcraft.computer.artifact_task import live_approval
@@ -1074,14 +1102,14 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                         response['desktop_preview'] = frame
             except (ValueError,OSError):
                 response['desktop_preview'] = None
-            if job['status'] in {'QUEUED', 'RUNNING', 'CANCELLING'}:
+            if job['status'] in EXECUTING_RUN_STATES:
                 response.pop('plan_decision', None)
                 # Keep the recovery report intact until the attempt settles, but don't display its old failure as live progress.
                 stopped_states = {'FAILED', 'NEEDS_REVIEW', 'CONFLICT', 'REJECTED', 'BUDGET_EXCEEDED', 'CANCELLED'}
                 response.update(failure=None, error_type=None, nodes={
                     node: 'PENDING' if state in stopped_states else state for node, state in job['nodes'].items()
                 })
-            if job['status'] != 'RUNNING':
+            if job['status'] not in {'RUNNING', 'PAUSING'}:
                 response.pop('content_model_progress', None)
             response.pop('review', None)
             response.pop('can_continue_model', None)
@@ -1139,23 +1167,97 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
     from flowcraft.web.browser_history import attach_browser_history
     attach_browser_history(app, runs_root, policy.root, session_token)
 
+    @app.post('/api/runs/{run_id}/pause', status_code=202)
+    def pause(run_id: uuid.UUID, body: PauseRequest):
+        run_id = str(run_id)
+        with workspace_write_lock():
+            job = get_job(run_id)
+            require_current_run(job)
+            if job['version'] != body.version:
+                raise HTTPException(409, '运行版本已改变')
+            try:
+                report = pause_workflow(runs_root / run_id, expected_version=body.version, request_id=str(body.request_id))
+            except (Conflict, Denied) as error:
+                raise problem(409, error) from None
+            if report['status'] == 'PAUSING' and run_id in jobs:
+                job['status'] = 'PAUSING'
+            return {'run_id': run_id, 'status': report['status']}
+
+    def paused_edit_inputs(body):
+        capabilities = current_capabilities()
+        if model_budget:
+            checked(body.workflow, capabilities)
+        return dict(expected_version=body.version, expected_checkpoint=body.checkpoint_id,
+                    workflow=body.workflow, layout=body.layout, computer_capabilities=capabilities)
+
+    def paused_edit_problem(error):
+        # PausedEditConflict carries a fixed, operator-facing message.
+        detail = str(error)
+        exception = problem(409, error, detail)
+        exception.failure.update(title='暂时无法修改运行计划', message=detail,
+                                 next_step='核对当前暂停位置和已完成步骤。')
+        return exception
+
+    @app.post('/api/runs/{run_id}/paused-edit/preview')
+    def preview_paused_workflow(run_id: uuid.UUID, body: PausedEditPreviewRequest):
+        from flowcraft.workflows.paused_edit import PausedEditConflict, preview_paused_edit
+
+        run_id = str(run_id)
+        with workspace_write_lock():
+            job = get_job(run_id)
+            require_current_run(job)
+            if job['status'] != 'PAUSED':
+                raise HTTPException(409, '请在运行到达暂停检查点后编辑。')
+            try:
+                return preview_paused_edit(runs_root / run_id, **paused_edit_inputs(body))
+            except PausedEditConflict as error:
+                raise paused_edit_problem(error) from None
+            except (Conflict, Denied, ReplayBlocked) as error:
+                raise problem(409, error) from None
+            except WorkflowInvalid as error:
+                raise problem(422, error, workflow=body.workflow) from None
+
+    @app.post('/api/runs/{run_id}/paused-edit')
+    def commit_paused_workflow(run_id: uuid.UUID, body: PausedEditRequest):
+        from flowcraft.workflows.paused_edit import PausedEditConflict, edit_paused_workflow
+
+        run_id, request_id = str(run_id), str(body.request_id)
+        payload = {'run_id': run_id, **body.model_dump(mode='json', exclude={'request_id'})}
+        with workspace_write_lock():
+            job = get_job(run_id)
+            require_current_run(job)
+            try:
+                previous = requests.lookup('paused-edit', request_id, payload)
+                if not previous and job['status'] in EXECUTING_RUN_STATES:
+                    raise HTTPException(409, '请在运行到达暂停检查点后编辑。')
+                report = edit_paused_workflow(runs_root / run_id, **paused_edit_inputs(body),
+                                              request_id=request_id, preview_digest=body.preview_digest)
+                if job['status'] == 'PAUSED':
+                    jobs.pop(run_id, None)
+                requests.bind('paused-edit', request_id, payload, run_id)
+                return report
+            except PausedEditConflict as error:
+                raise paused_edit_problem(error) from None
+            except (Conflict, Denied, ReplayBlocked) as error:
+                raise problem(409, error) from None
+            except WorkflowInvalid as error:
+                raise problem(422, error, workflow=body.workflow) from None
+
     @app.post('/api/runs/{run_id}/cancel')
     def cancel(run_id:uuid.UUID,body:CancelRequest):
-        with lock:
+        with workspace_write_lock():
             job=get_job(str(run_id))
             require_current_run(job)
             if job['version']!=body.version:
                 raise HTTPException(409,'运行版本已改变')
-            previous=job['status']
             try:
                 report=cancel_workflow(runs_root/str(run_id))
             except Conflict as error:
                 raise problem(409,error) from None
-            if previous not in {'SUCCEEDED','FAILED','REJECTED','NEEDS_REVIEW','CANCELLED','BUDGET_EXCEEDED'}:
-                if report['status'] == 'NEEDS_REVIEW':
-                    job.update(report)
-                else:
-                    job['status']='CANCELLING' if previous in {'RUNNING','QUEUED'} else 'CANCELLED'
+            if report['status'] == 'CANCELLING':
+                job['status'] = 'CANCELLING'
+            else:
+                job.update(report)
             return {'run_id':str(run_id),'status':job['status'],
                     'cancel_requested':bool(report.get('runtime',{}).get('cancel_requested'))}
 
@@ -1227,7 +1329,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
         with lock:
             job = get_job(str(run_id))
             require_current_run(job)
-            if job['status'] != 'RUNNING' or job['version'] != body.version:
+            if job['status'] not in {'RUNNING', 'PAUSING'} or job['version'] != body.version:
                 raise HTTPException(409, '原后台界面会话已结束或工作流版本已改变')
             try:
                 decide_live_approval(runs_root / str(run_id), BASE, body.model_dump(mode='json'))
@@ -1277,15 +1379,17 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                     raise HTTPException(409, '此调整方式已失效，请刷新运行记录')
             elif decision.get('options'):
                 raise HTTPException(409, '请选择本次运行的调整方式')
+            paused_resume = job['status'] == 'PAUSED'
             if not (body.plan_choice is not None or body.retry_unsent_model or body.retry_unknown_model):
-                if job['status'] not in {'FAILED', 'WAITING_APPROVAL', 'INTERRUPTED'}:
+                if job['status'] not in {'FAILED', 'WAITING_APPROVAL', 'INTERRUPTED', 'PAUSED'}:
                     raise HTTPException(409, '此状态不允许从检查点恢复')
                 if job.get('model_failure'):
                     raise HTTPException(409, '此运行没有可用于继续执行的模型结果')
                 stop_code = (job.get('failure') or {}).get('code')
                 if stop_code in CLOSED_WINDOW_STOPS:
                     raise problem(409, tagged(Conflict('The private window associated with this input is closed'), stop_code))
-            if job['version'] != body.version or job.get('checkpoint_id') not in {body.checkpoint_id, None}:
+            expected_checkpoints = {body.checkpoint_id} if paused_resume else {body.checkpoint_id, None}
+            if job['version'] != body.version or job.get('checkpoint_id') not in expected_checkpoints:
                 raise HTTPException(409, '版本或检查点已改变，请刷新记录')
             try:
                 control = RuntimeControl.for_execution(runs_root / run_id)
@@ -1305,12 +1409,13 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             if not fresh:
                 return {'run_id':run_id}
             job['status'] = 'QUEUED'
-            report_path = runs_root / run_id / 'report.json'
-            report = json.loads(report_path.read_text(encoding='utf-8'))
-            write_json(report_path, {**report, 'status': 'QUEUED'})
+            if not paused_resume:
+                report_path = runs_root / run_id / 'report.json'
+                report = json.loads(report_path.read_text(encoding='utf-8'))
+                write_json(report_path, {**report, 'status': 'QUEUED'})
             job.pop('model_failure', None)
             jobs[run_id] = job
-            pool.submit(execute, run_id, None, resume=True, checkpoint_id=body.checkpoint_id,
+            pool.submit(execute, run_id, None, resume=True, paused_resume=paused_resume, checkpoint_id=body.checkpoint_id,
                         retry_unsent_model=body.retry_unsent_model,
                         retry_unknown_model=str(body.request_id) if body.retry_unknown_model else None,
                         expected_model_calls=body.expected_model_calls, plan_choice=body.plan_choice,

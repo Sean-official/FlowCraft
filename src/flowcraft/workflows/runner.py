@@ -50,6 +50,10 @@ class RunState(TypedDict):
     reused_outputs: NotRequired[dict[str, dict[str, str]]]
 
 
+class ManualPause(RuntimeError):
+    """The next graph node has made no tool or ledger calls."""
+
+
 def read_artifact(policy, resource):
     path = policy.scoped(resource)
     if not path.is_file():
@@ -86,6 +90,10 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
         def execute(state, current_id=node_id):
             if current_id in state.get('plan_blocks', {}):
                 raise revisions.PlanDecisionRequired()
+            if control and not state.get('plan_blocks') and control.setting('pause_requested'):
+                # The preceding graph superstep committed with synchronous durability.
+                control.check()
+                raise ManualPause()
             node = nodes[current_id]
             goal = isinstance(node, GoalNodeSpec)
             reuse_key, reused_from = None, None
@@ -108,6 +116,7 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
                                   browser_collection=browser_collection,
                                   content_authorized=content_authorized, content_gateway=content_gateway,
                                   material_cache=material_cache,
+                                  artifact_revision=(manifest or {}).get('edit_revision'),
                                   register_cache=register_cache if deliveries is not None else None,
                                   event=lambda kind, **data: event(kind, node=current_id, **data))
                 if goal:
@@ -119,7 +128,8 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
                                            environments=goal_environments, bound_inputs=bound_inputs).execute()
                 else:
                     revision = next((row['revision'] for row in reversed((manifest or {}).get('plan_revisions', ()))
-                                     if row['node_id'] == current_id), None)
+                                     if (row['node_id'] == current_id and not row.get('superseded'))
+                                     or current_id in row.get('invalidated_steps', ())), None)
                     runtime.action(f'revision:{revision}:{current_id}' if revision else current_id)
                     arguments = resolve_inputs(inputs, state['outputs'], nodes=nodes)
                     verified = set()
@@ -276,7 +286,15 @@ def active_workflow_run(runs_root, workspace, workflow_id, *, exclude=None):
             continue
         try:
             if has_live_executor(directory):
-                return {'run_id': run_id, 'status': 'RUNNING'}
+                runtime = directory / 'runtime.sqlite3'
+                status = 'RUNNING'
+                if runtime.is_file():
+                    control = RuntimeControl(directory, create=False)
+                    if control.setting('cancelled'):
+                        status = 'CANCELLING'
+                    elif control.setting('pause_requested'):
+                        status = 'PAUSING'
+                return {'run_id': run_id, 'status': status}
             report = json.loads((directory / 'report.json').read_text(encoding='utf-8'))
             if not report_matches_manifest(report, manifest):
                 return {'run_id': run_id, 'status': 'NEEDS_REVIEW'}
@@ -286,7 +304,7 @@ def active_workflow_run(runs_root, workspace, workflow_id, *, exclude=None):
                 if status in {'RUNNING', 'INTERRUPTED'}:
                     _, spec = saved_run(directory)
                     status = 'NEEDS_REVIEW' if requires_workflow_route_review(directory, spec) else 'INTERRUPTED'
-            if status in {'QUEUED', 'RUNNING', 'CANCELLING', 'WAITING_APPROVAL', 'INTERRUPTED'}:
+            if status in {'QUEUED', 'RUNNING', 'PAUSING', 'PAUSED', 'CANCELLING', 'WAITING_APPROVAL', 'INTERRUPTED'}:
                 if ((directory / 'runtime.sqlite3').is_file()
                         and RuntimeControl(directory, create=False).setting('cancelled')
                         and not has_live_executor(directory)):
@@ -515,6 +533,7 @@ def snapshot_report(manifest, snapshot, ledger, error_type=None):
         'CANCELLED' if error_type in {'RunCancelled','DesktopStopped'} else
         'BUDGET_EXCEEDED' if error_type == 'BudgetExceeded' else
         'WAITING_APPROVAL' if error_type == 'ApprovalRequired' else
+        'PAUSED' if error_type == 'ManualPause' else
         'REJECTED' if error_type == 'Denied' else
         'NEEDS_REVIEW' if error_type == 'ReplayBlocked' else 'FAILED')
     states = {n: 'SUCCEEDED' if n in completed else 'BLOCKED' for n in manifest['schedule']}
@@ -523,7 +542,9 @@ def snapshot_report(manifest, snapshot, ledger, error_type=None):
             'REJECTED' if status == 'REJECTED' else 'FAILED')
         if status == 'NEEDS_REVIEW' and ('goal_authorization' in manifest or 'content_processing' in manifest):
             states[snapshot.next[0]] = status
-    report = {**manifest, 'status': status, 'error_type': error_type, 'nodes': states,
+        if status == 'PAUSED':
+            states[snapshot.next[0]] = 'PENDING'
+    report = {**manifest, 'status': status, 'error_type': None if status == 'PAUSED' else error_type, 'nodes': states,
               'outputs': snapshot.values.get('outputs', {}), 'next_nodes': list(snapshot.next),
               'checkpoint_id': snapshot.config.get('configurable', {}).get('checkpoint_id'),
               'finished_utc': datetime.now(timezone.utc).isoformat(), 'pending_approval': None}
@@ -552,36 +573,43 @@ def snapshot_report(manifest, snapshot, ledger, error_type=None):
 
 
 def continue_graph(validated, policy, manifest, run_dir, *, control, resume=False, expected_checkpoint=None,
-                   plan_choice=None, plan_decision=None, **options):
+                   plan_choice=None, plan_decision=None, paused_checkpoint=None, **options):
     history = revisions.load_history(control, manifest)
     if history:
+        from flowcraft.workflows.paused_edit import effective_manifest
         revised = revisions.rebuild_execution_graph(validated.spec, history)
+        manifest = effective_manifest(manifest, history)
         validated = validate_workflow(revised, policy, artifact_tasks=options.get('artifact_tasks'),
                                       allow_content=True, runtime_revision=True)
-    while True:
-        effective = {**manifest, 'schedule': list(validated.order)}
-        if history:
-            effective['plan_revisions'] = revisions.summarize_history(history)
-        outcome = _continue_graph_once(validated, policy, effective, run_dir, control=control, resume=resume,
-                                       expected_checkpoint=expected_checkpoint, history=history,
-                                       plan_choice=plan_choice, plan_decision=plan_decision, **options)
-        # A later boundary in the same run cannot consume an earlier paid retry again.
-        options.pop('model_continuation', None)
-        options.pop('unknown_model_retry', None)
-        if isinstance(outcome, revisions.PendingBranches):
-            resume, expected_checkpoint = True, outcome.checkpoint_id
-            continue
-        if not isinstance(outcome, revisions.AdoptedRevision):
-            return outcome
-        validated, history = outcome.validated, outcome.history
-        resume, expected_checkpoint = True, history[-1]['checkpoint_id']
-        plan_choice = plan_decision = None
+    try:
+        while True:
+            effective = {**manifest, 'schedule': list(validated.order)}
+            if history:
+                effective['plan_revisions'] = revisions.summarize_history(history)
+            outcome = _continue_graph_once(validated, policy, effective, run_dir, control=control, resume=resume,
+                                           expected_checkpoint=expected_checkpoint, history=history,
+                                           plan_choice=plan_choice, plan_decision=plan_decision,
+                                           paused_checkpoint=paused_checkpoint, **options)
+            paused_checkpoint = None
+            # A later boundary in the same run cannot consume an earlier paid retry again.
+            options.pop('model_continuation', None)
+            options.pop('unknown_model_retry', None)
+            if isinstance(outcome, revisions.PendingBranches):
+                resume, expected_checkpoint = True, outcome.checkpoint_id
+                continue
+            if not isinstance(outcome, revisions.AdoptedRevision):
+                return outcome
+            validated, history = outcome.validated, outcome.history
+            resume, expected_checkpoint = True, history[-1]['checkpoint_id']
+            plan_choice = plan_decision = None
+    finally:
+        control.close_manual_pause_window()
 
 
 def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resume=False, event_callback=None,
                    expected_checkpoint=None, gateway=None, background_factory=None, artifact_tasks=None,
                    goal_environments=(), content_gateway=None, model_continuation=None, unknown_model_retry=None,
-                   browser_collection=None, history=(), plan_choice=None, plan_decision=None):
+                   browser_collection=None, history=(), plan_choice=None, plan_decision=None, paused_checkpoint=None):
     ledger = Ledger(run_dir / 'actions.sqlite3')
     goal_authorization = _saved_goal_authorization(control, manifest)
     browser_authorized = uses_public_browser(validated.spec)
@@ -654,8 +682,9 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
             if (before.values.get('version') != manifest['version']
                     or before.values.get('run_id') != manifest['run_id']):
                 raise Conflict('Checkpoint and workflow versions differ')
-            unknown = (goal_run_unconfirmed(run_dir) if goal_authorization is not None
-                       else ledger.undecided_effects(manifest['run_id']))
+            unknown = goal_authorization is not None and goal_run_unconfirmed(run_dir)
+            if paused_checkpoint or goal_authorization is None:
+                unknown = unknown or ledger.undecided_effects(manifest['run_id'])
             if unknown or (check_routes and requires_workflow_route_review(run_dir, validated.spec)):
                 raise ReplayBlocked('Unconfirmed effects require manual reconciliation')
             if adaptive:
@@ -711,6 +740,16 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 control.allow_unknown_content_model_retry(node, decision_id, stopped_at=stopped_at,
                                                           expected_model_calls=expected_model_calls)
                 event('content_model_retry_approved', node=node, request_id=decision_id, checkpoint_id=checkpoint_id)
+        if not control.setting('manual_pause_window'):
+            if resume:
+                resumed = graph.get_state(config)
+                current = snapshot_report(manifest, resumed, ledger, 'ManualPause')
+                current.update(status='RUNNING', finished_utc=None)
+                # Keep the pause receipt until the running report is durable.
+                write_json(run_dir / 'report.json', current)
+            control.open_manual_pause_window(checkpoint_id=paused_checkpoint)
+            if paused_checkpoint:
+                event('run_resumed', checkpoint_id=paused_checkpoint)
         initial = None if resume else {'run_id': manifest['run_id'], 'version': manifest['version'],
                                         'outputs': {}, 'completed': []}
         error_type = None;failure=None
@@ -724,8 +763,10 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 graph.invoke(initial, config, durability='sync')
         except Exception as error:
             error_type = type(error).__name__
-            if error_type!='ApprovalRequired':failure=failure_for(error)
+            if error_type not in {'ApprovalRequired', 'ManualPause'}:
+                failure = failure_for(error)
         if ((goal_authorization is not None and goal_run_unconfirmed(run_dir))
+                or (error_type == 'ManualPause' and ledger.undecided_effects(manifest['run_id']))
                 or (error_type not in {None, 'RunCancelled', 'BudgetExceeded'}
                     and _content_request_unconfirmed(control, content_steps))
                 or (check_routes and error_type not in {None, 'ApprovalRequired'}
@@ -734,6 +775,14 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
             if failure is None or failure['code'] != 'NEEDS_REVIEW':
                 failure = failure_for(code='NEEDS_REVIEW')
         snapshot = graph.get_state(config)
+        if error_type == 'ManualPause':
+            checkpoint_id = snapshot.config.get('configurable', {}).get('checkpoint_id')
+            if not snapshot.next or not checkpoint_id:
+                raise Conflict('No durable checkpoint is available for this pause')
+            try:
+                control.record_manual_pause(checkpoint_id)
+            except (RunCancelled, BudgetExceeded) as error:
+                error_type, failure = type(error).__name__, failure_for(error)
         decision = None
         if error_type == 'PlanDecisionRequired':
             decision = dict(snapshot.values['plan_blocks'][snapshot.next[0]])
@@ -778,7 +827,11 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
     requirements = manifest.get('purpose_workflow', {}).get('requirements')
     if requirements is not None:
         report['task_progress'] = task_progress(requirements, report)
+    control.close_manual_pause_window()
     write_json(run_dir / 'report.json', report)
+    if report['status'] == 'PAUSED' and control.setting('cancelled'):
+        report = workflow_status(run_dir, _stopped=True)
+        write_json(run_dir / 'report.json', report)
     if deliveries is not None and declarations and report['status'] == 'SUCCEEDED':
         state = 'failed'
         try:
@@ -1007,6 +1060,19 @@ def resume_workflow(run_dir, *, expected_version=None, expected_checkpoint=None,
         if stop_code in CLOSED_WINDOW_STOPS and previous['status'] == 'FAILED':
             raise tagged(Conflict('The private window associated with this input is closed'), stop_code)
         control = RuntimeControl.for_execution(run_dir)
+        control.close_manual_pause_window()
+        if control.setting('cancelled'):
+            control.check()
+        if control.setting('pending_edit'):
+            from flowcraft.workflows.paused_edit import finish_pending_edit
+            finish_pending_edit(run_dir, control)
+            previous = json.loads((run_dir / 'report.json').read_bytes())
+        paused_checkpoint = control.manual_pause_checkpoint()
+        if paused_checkpoint or previous['status'] == 'PAUSED':
+            if (not paused_checkpoint or expected_checkpoint not in {None, paused_checkpoint}
+                    or retry_unsent_model or retry_unknown_model is not None or plan_choice is not None):
+                raise Conflict('The paused checkpoint changed; refresh before continuing')
+            expected_checkpoint = paused_checkpoint
         decision = previous.get('plan_decision')
         if decision and len(revisions.load_history(control, manifest)) > decision['revision']:
             decision = None  # Adoption committed before the old decision was removed from the public report.
@@ -1059,7 +1125,19 @@ def resume_workflow(run_dir, *, expected_version=None, expected_checkpoint=None,
                               artifact_tasks=artifact_tasks, goal_environments=goal_environments, content_gateway=content_gateway,
                               browser_collection=browser_collection,
                               model_continuation=model_continuation, unknown_model_retry=unknown_model_retry,
-                              plan_choice=plan_choice, plan_decision=decision)
+                              plan_choice=plan_choice, plan_decision=decision, paused_checkpoint=paused_checkpoint)
+
+
+def pause_workflow(run_dir, *, expected_version=None, request_id=None):
+    manifest, _ = saved_run(run_dir)
+    if expected_version is not None and expected_version != manifest['version']:
+        raise Conflict('Workflow version changed; refresh before pausing')
+    if request_id is not None:
+        request_id = str(uuid.UUID(str(request_id)))
+    control = RuntimeControl.for_execution(run_dir)
+    # The active executor owns the checkpoint. Only it may mark a pause settled.
+    control.request_manual_pause(request_id, live=has_live_executor(run_dir))
+    return workflow_status(run_dir)
 
 
 def cancel_workflow(run_dir):
@@ -1080,20 +1158,25 @@ def cancel_workflow(run_dir):
         with run_lock(run_dir):
             report=json.loads((run_dir/'report.json').read_text(encoding='utf-8'))
             if report['status'] not in {'SUCCEEDED','FAILED','REJECTED','NEEDS_REVIEW','CANCELLED','BUDGET_EXCEEDED'}:
-                if 'goal_authorization' in manifest and goal_run_unconfirmed(run_dir):
+                paused = control.manual_pause_checkpoint()
+                if paused:
+                    report = workflow_status(run_dir, _stopped=True)
+                elif 'goal_authorization' in manifest and goal_run_unconfirmed(run_dir):
                     report.update(status='NEEDS_REVIEW', error_type='ReplayBlocked',
                                   failure=failure_for(code='NEEDS_REVIEW'), goal_evidence=goal_evidence(run_dir))
-                elif _content_request_unconfirmed(control, content_step_ids(spec)) or _calendar_create_unconfirmed(run_dir,spec):
+                elif _content_request_unconfirmed(control, content_step_ids(spec)) or _calendar_create_unconfirmed(run_dir, spec):
                     report.update(status='NEEDS_REVIEW', error_type='ReplayBlocked',
                                   failure=failure_for(code='NEEDS_REVIEW'))
                 else:
                     report['status'] = 'CANCELLED'
                     for node,state in report['nodes'].items():
-                        if state=='WAITING_APPROVAL':report['nodes'][node]='CANCELLED'
+                        if state == 'WAITING_APPROVAL':
+                            report['nodes'][node] = 'CANCELLED'
                 report.update(pending_approval=None, runtime=control.summary())
                 write_json(run_dir/'report.json',report)
     except Conflict:
-        pass
+        if control.manual_pause_checkpoint():
+            return workflow_status(run_dir, _stopped=True)
     return report
 
 
@@ -1134,8 +1217,9 @@ def decide_workflow(run_dir, *, version, action_digest, allowed, decision_id):
             write_json(run_dir / 'report.json', report)
 
 
-def workflow_status(run_dir: Path):
-    # Read-only inspection of actual SQLite checkpoints, works in a fresh process.
+def workflow_status(run_dir: Path, *, _stopped=False):
+    # Never invoke tools on inspection. A committed edit interrupted between
+    # journal and report can finish its checkpoint switch under the run lock.
     manifest = json.loads((run_dir / 'manifest.json').read_text(encoding='utf-8'))
     report = json.loads((run_dir / 'report.json').read_text(encoding='utf-8'))
     goal_run = 'goal_authorization' in manifest
@@ -1143,7 +1227,22 @@ def workflow_status(run_dir: Path):
     content_run = 'content_processing' in manifest
     queued_content_resume = report['status'] == 'QUEUED' and content_run and bool(report.get('checkpoint_id'))
     queued_plan_choice = report['status'] == 'QUEUED' and bool(report.get('plan_decision'))
-    active = (report['status'] in {'RUNNING', 'CANCELLING'} or queued_content_resume or queued_plan_choice) and has_live_executor(run_dir)
+    control = RuntimeControl(run_dir, create=False) if (run_dir / 'runtime.sqlite3').is_file() else None
+    if control is not None and control.setting('pending_edit') and not control.setting('cancelled'):
+        from flowcraft.workflows.paused_edit import finish_pending_edit
+        if _stopped:
+            finish_pending_edit(run_dir, control)
+        else:
+            with run_lock(run_dir):
+                finish_pending_edit(run_dir, control)
+        report = json.loads((run_dir / 'report.json').read_bytes())
+    pause_window = control is not None and control.setting('manual_pause_window')
+    paused_checkpoint = (control.manual_pause_checkpoint()
+                         if control is not None and report['status'] in {'PAUSED', 'RUNNING', 'CANCELLING'} else None)
+    active = (not _stopped
+              and (pause_window or report['status'] in {'RUNNING', 'CANCELLING'}
+                   or queued_content_resume or queued_plan_choice)
+              and has_live_executor(run_dir))
     checkpoint_path = run_dir / 'checkpoints.sqlite3'
     count = 0
     if checkpoint_path.is_file():
@@ -1152,11 +1251,21 @@ def workflow_status(run_dir: Path):
                 count = db.execute('SELECT count(*) FROM checkpoints WHERE thread_id=?',
                                    (manifest['run_id'],)).fetchone()[0]
     if active:
+        if control is not None and control.setting('cancelled'):
+            report['status'] = 'CANCELLING'
+        elif paused_checkpoint:
+            report['status'] = 'PAUSING'
+        elif pause_window:
+            report['status'] = 'PAUSING' if control.setting('pause_requested') else 'RUNNING'
         return {**report, 'persisted_checkpoint_count': count}
+    cancelled_pause = paused_checkpoint and control.setting('cancelled')
     history = []
     if revisions.enabled(manifest):
         history = revisions.load_history(RuntimeControl(run_dir, create=False), manifest)
-        if len(history) > len(report.get('plan_revisions', [])):
+        if history:
+            from flowcraft.workflows.paused_edit import effective_manifest
+            manifest = effective_manifest(manifest, history)
+        if len(history) > len(report.get('plan_revisions', [])) and not paused_checkpoint:
             # Adoption committed just before the worker stopped or updated its public report.
             report = {**report, 'status': 'RUNNING'}
             report.pop('plan_decision', None)
@@ -1165,26 +1274,27 @@ def workflow_status(run_dir: Path):
     if queued_plan_choice and report.get('plan_decision'):
         # A cold queued choice has not committed. Re-open the original decision.
         report = {**report, 'status': 'NEEDS_REVIEW'}
-    content_control = RuntimeControl(run_dir, create=False) if content_run and (run_dir / 'runtime.sqlite3').is_file() else None
+    content_control = control if content_run else None
     unconfirmed = False
-    if report['status'] in {'RUNNING', 'FAILED', 'INTERRUPTED', 'CANCELLING'} or queued_content_resume:
+    if report['status'] in {'RUNNING', 'FAILED', 'INTERRUPTED', 'CANCELLING', 'PAUSED'} or queued_content_resume:
         unconfirmed = goal_run and goal_run_unconfirmed(run_dir)
         if not unconfirmed and (browser_run or content_run or 'purpose_workflow' in manifest):
             _, spec = saved_run(run_dir)
             unconfirmed = requires_workflow_route_review(run_dir, spec)
             if not unconfirmed and content_control is not None:
                 unconfirmed = _content_request_unconfirmed(content_control, content_step_ids(spec))
-    if report['status'] == 'RUNNING' or queued_content_resume:
+    recovered_pause = False
+    if report['status'] in {'RUNNING', 'PAUSED'} or queued_content_resume or paused_checkpoint:
         manifest, spec = saved_run(run_dir)
         if history:
             spec = revisions.rebuild_execution_graph(spec, history)
-            manifest = {**manifest, 'schedule': [node.id for node in spec.nodes],
+            manifest = {**effective_manifest(manifest, history), 'schedule': [node.id for node in spec.nodes],
                         'plan_revisions': revisions.summarize_history(history)}
         policy = workflow_file_policy(Path(manifest['workspace']))
         # Reconstruct an existing graph only to read its checkpoint. This never
         # invokes nodes, and execution still requires the original host grants.
         if count:
-            if goal_run or browser_run or content_run or 'purpose_workflow' in manifest:
+            if paused_checkpoint or goal_run or browser_run or content_run or 'purpose_workflow' in manifest:
                 # Cold inspection must still work after a declared file target
                 # has been moved, replaced, or redirected since dispatch.
                 validated = ValidatedWorkflow(spec, tuple(manifest['schedule']), {})
@@ -1196,14 +1306,32 @@ def workflow_status(run_dir: Path):
             with graph_for(validated, policy, ledger, checkpoint_path, lambda *a, **k: None, manifest=manifest) as graph:
                 snapshot = graph.get_state({'configurable': {'thread_id': manifest['run_id']}})
             if snapshot.values:
-                error_type = 'ReplayBlocked' if unconfirmed else 'Interrupted' if snapshot.next else None
+                if paused_checkpoint:
+                    unconfirmed = unconfirmed or bool(ledger.undecided_effects(manifest['run_id']))
+                    durable_checkpoint = snapshot.config.get('configurable', {}).get('checkpoint_id')
+                    if not snapshot.next or durable_checkpoint != paused_checkpoint:
+                        unconfirmed = True
+                    error_type = ('ReplayBlocked' if unconfirmed else
+                                  'RunCancelled' if cancelled_pause else 'ManualPause')
+                elif report['status'] == 'PAUSED':
+                    # A pause report alone cannot attest that the executor reached this boundary.
+                    unconfirmed, error_type = True, 'ReplayBlocked'
+                else:
+                    error_type = 'ReplayBlocked' if unconfirmed else 'Interrupted' if snapshot.next else None
                 recovered = snapshot_report(manifest, snapshot, ledger, error_type)
                 if queued_content_resume and report.get('finished_utc') and recovered['next_nodes'] == report['next_nodes']:
                     recovered['finished_utc'] = report['finished_utc']
+                if (error_type == 'ManualPause' and report['status'] == 'PAUSED'
+                        and report.get('checkpoint_id') == paused_checkpoint):
+                    recovered.update({key: report[key] for key in ('finished_utc', 'failure', 'delivery_failure')
+                                      if key in report})
+                recovered_pause = bool(paused_checkpoint)
                 report = recovered
-                if snapshot.next and not unconfirmed:
+                if error_type == 'Interrupted':
                     report['status'] = 'INTERRUPTED'
                     report['nodes'][snapshot.next[0]] = 'INTERRUPTED'
+        if paused_checkpoint and not recovered_pause:
+            unconfirmed = True
     if unconfirmed:
         node = next(iter(report['next_nodes']), None)
         report.update(status='NEEDS_REVIEW', error_type='ReplayBlocked',
@@ -1218,5 +1346,9 @@ def workflow_status(run_dir: Path):
     frozen = manifest.get('purpose_workflow', {})
     if 'agents' in frozen:
         report['purpose_progress'] = purpose_progress(frozen['trace'], report)
-        report['business_agents'] = agent_progress(frozen, report, control=RuntimeControl(run_dir, create=False))
+        report['business_agents'] = agent_progress(frozen, report, control=control)
+    if recovered_pause:
+        report.update(runtime=control.summary())
+        if 'requirements' in frozen:
+            report['task_progress'] = task_progress(frozen['requirements'], report)
     return {**report, 'persisted_checkpoint_count': count}

@@ -77,7 +77,7 @@ const ACTIONS: Record<string, string> = {click: '点击', open: '打开', press_
 const SHORTCUTS = {select_all: '全选', undo: '撤销'};
 const DIRECTIONS = {up: '上', down: '下', left: '左', right: '右'};
 const BACKENDS: Record<string, string> = {background_cu: '后台 CU', local_chart: '专用图表'};
-const LIVE = ['QUEUED', 'RUNNING', 'CANCELLING'];
+const LIVE = ['QUEUED', 'RUNNING', 'PAUSING', 'CANCELLING'];
 const WINDOW_ADMISSION = {
   OBSERVING: '正在核对', MATCHED: '正在核对', CONFIRMED: '已确认',
   NO_VISIBLE_WINDOW: '后台未出现可用窗口', TASK_DOCUMENT_UNCONFIRMED: '未能确认已打开任务材料',
@@ -201,7 +201,7 @@ function ActionDecision({runId, approval, frameVisible}: {runId: string; approva
   </div>;
 }
 
-const activeApproval = (run: Run) => run.status === 'RUNNING' && run.live_approval?.version === run.version
+const activeApproval = (run: Run) => ['RUNNING','PAUSING'].includes(run.status) && run.live_approval?.version === run.version
   && run.workflow?.nodes.some(node => node.id === run.live_approval?.node_id && node.tool === 'app.background_artifact')
   ? run.live_approval : undefined;
 

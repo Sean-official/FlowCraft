@@ -6,7 +6,7 @@ from pydantic import Field, StrictBool
 
 from flowcraft.execution.control import RunOptions
 from flowcraft.models.schema import FrozenModel
-from flowcraft.workflows.canvas_layout import EditingMetrics
+from flowcraft.workflows.canvas_layout import CanvasLayout, EditingMetrics
 from flowcraft.workflows.legacy.goal_executor import GoalAuthorization
 from flowcraft.workflows.legacy.v3_authoring import AuthoringSelection
 from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec
@@ -73,6 +73,23 @@ class RunRequest(WorkflowSelection):
 
 class CancelRequest(FrozenModel):
     version: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+class PauseRequest(FrozenModel):
+    version: str = Field(pattern=r'^[0-9a-f]{64}$')
+    request_id: uuid.UUID
+
+
+class PausedEditPreviewRequest(FrozenModel):
+    version: str = Field(pattern=r'^[0-9a-f]{64}$')
+    checkpoint_id: str = Field(min_length=1, max_length=100)
+    workflow: PurposeWorkflowSpec
+    layout: CanvasLayout = Field(default_factory=CanvasLayout)
+
+
+class PausedEditRequest(PausedEditPreviewRequest):
+    preview_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    request_id: uuid.UUID
 
 
 class ApprovalRequest(FrozenModel):

@@ -36,7 +36,7 @@ export function purposeSourceLabel(workflow:PurposeGraph|undefined,trace:Purpose
 
 export function resolveRunStep(run:Run,id?:string) {
   if(!id)return null;
-  const added=run.plan_revisions?.find(item=>item.added_steps.includes(id));
+  const added=run.plan_revisions?.find(item=>!item.superseded&&item.added_steps.includes(id));
   const authored=purposeExecutionLabel(run.purpose_document,run.purpose_trace,id);
   const legacy=run.workflow?.nodes.find(node=>node.id===id);
   const index=run.schedule?.indexOf(id)??-1;

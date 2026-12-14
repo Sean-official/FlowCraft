@@ -74,6 +74,12 @@ export function disconnectInput<T extends PurposeGraph>(graph: T, target: Purpos
   return {...graph, bindings: graph.bindings.filter(binding => binding.target.node !== target.node || binding.target.input !== target.input)};
 }
 
+export function withoutGraphNode<T extends PurposeGraph>(graph:T,id:string):T {
+  return {...graph, nodes:graph.nodes.filter(node=>node.id!==id),
+    bindings:graph.bindings.filter(binding=>binding.source.node!==id&&binding.target.node!==id),
+    order:graph.order.filter(edge=>edge.source!==id&&edge.target!==id)};
+}
+
 export function bindInput<T extends PurposeGraph>(graph: T, binding: PurposeBinding): T {
   const {node: id, input} = binding.target;
   const nodes = graph.nodes.map(node => {

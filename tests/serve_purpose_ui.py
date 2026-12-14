@@ -2,6 +2,7 @@
 import json
 import uuid
 from pathlib import Path
+from time import monotonic, sleep
 from zipfile import ZipFile
 from shutil import copytree
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from flowcraft.models.gateway import ModelSettings, OpenAIGateway
 from flowcraft.web.server import create_app
 from flowcraft.workflows.purpose.computer_steps import ComputerCapability
 from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec
+from flowcraft.workflows.tools import TaskTools
 from openai_fixtures import completed_content
 
 
@@ -26,6 +28,21 @@ RECEIPT_HEADER = '已导入排班台\n'.encode()
 MINIMAL_PURPOSE = '写一份道具交接说明'
 WEB_RESEARCH_PURPOSE = '浏览 https://example.org/ 和 https://example.org/products 并留下产品页快照'
 MATERIAL_AGENT_TASK = '保留待检修的记录，输出列和记录。'
+
+execute_tool = TaskTools.execute
+
+
+def hold_pause_test_step(self, node, tool, arguments, **kwargs):
+    if node == 'pause_gate' and tool == 'text.read':
+        source = self.policy.scoped(arguments['path'])
+        if source.name.startswith('pause-gate-') and source.suffix == '.txt':
+            release = source.with_suffix('.release')
+            deadline = monotonic() + 20
+            while not release.is_file():
+                if monotonic() >= deadline:
+                    raise TimeoutError('The pause test did not release the local step in time')
+                sleep(0.025)
+    return execute_tool(self, node, tool, arguments, **kwargs)
 
 
 def output(node, name='path'):
@@ -245,6 +262,7 @@ def main():
                                     transport=httpx.MockTransport(simulated_content_request))
     with patch.object(task_service, 'BASE', root / '.runtime/simulated-computer-use'), \
          patch.object(task_service, '_run', simulate_roster_supervisor), \
+         patch.object(TaskTools, 'execute', hold_pause_test_step), \
          patch('flowcraft.web.server.discover_system_apps', return_value={'apps': [{'id': 'd' * 64, 'name': console.binding.name}]}):
         uvicorn.run(create_app(root, workspace, port=8774, purpose_mode=True, gateway=SimulatedPurposeGateway(),
                                content_gateway=content_gateway, computer_capabilities={CAPABILITY: capability}),

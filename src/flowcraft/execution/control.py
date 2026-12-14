@@ -154,6 +154,64 @@ class RuntimeControl:
             if directory.parent==(PROJECT_ROOT/'.runtime/desktop').resolve() and directory.is_dir():
                 (directory/'stop.flag').write_text('stop',encoding='utf-8')
 
+    def manual_pause_checkpoint(self):
+        saved = self.setting('manual_pause')
+        return json.loads(saved)['checkpoint_id'] if saved else None
+
+    def open_manual_pause_window(self, *, checkpoint_id=None):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            elapsed = self._check_elapsed(db)
+            row = db.execute("SELECT value FROM settings WHERE key='manual_pause'").fetchone()
+            saved_checkpoint = json.loads(row['value'])['checkpoint_id'] if row else None
+            if saved_checkpoint != checkpoint_id:
+                raise Conflict('The paused checkpoint changed; refresh before continuing')
+            if row:
+                db.execute("UPDATE settings SET value=? WHERE key='started'", (str(time.time() - elapsed),))
+                db.execute("DELETE FROM settings WHERE key='manual_pause'")
+            db.execute("DELETE FROM settings WHERE key='pause_requested'")
+            db.execute("INSERT OR IGNORE INTO settings VALUES('manual_pause_window','1')")
+
+    def close_manual_pause_window(self):
+        with self.db() as db:
+            db.execute("DELETE FROM settings WHERE key IN ('manual_pause_window','pause_requested')")
+
+    def request_manual_pause(self, request_id, *, live):
+        receipt = f'manual_pause_request:{request_id}' if request_id else None
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if receipt and db.execute('SELECT 1 FROM settings WHERE key=?', (receipt,)).fetchone():
+                return
+            settings = dict(db.execute("SELECT key,value FROM settings "
+                                       "WHERE key IN ('cancelled','manual_pause','manual_pause_window')"))
+            if 'cancelled' in settings or ('manual_pause' not in settings
+                                           and (not live or 'manual_pause_window' not in settings)):
+                raise Conflict('The workflow is not running at a pausable stage')
+            if 'manual_pause' not in settings:
+                db.execute("INSERT OR IGNORE INTO settings VALUES('pause_requested','1')")
+            if receipt:
+                db.execute('INSERT INTO settings VALUES(?,?)', (receipt, '1'))
+
+    def record_manual_pause(self, checkpoint_id):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            paused_at = time.time()
+            self._check_elapsed(db, stopped_at=paused_at)
+            value = {'checkpoint_id': checkpoint_id, 'paused_at': paused_at}
+            db.execute("INSERT INTO settings VALUES('manual_pause',?)", (json.dumps(value),))
+            db.execute("DELETE FROM settings WHERE key IN ('manual_pause_window','pause_requested')")
+
+    def rebind_manual_pause(self, old_checkpoint_id, new_checkpoint_id):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute("SELECT value FROM settings WHERE key='manual_pause'").fetchone()
+            value = json.loads(row['value']) if row else {}
+            if (not row or not new_checkpoint_id or value.get('checkpoint_id') != old_checkpoint_id
+                    or db.execute("SELECT 1 FROM settings WHERE key='cancelled'").fetchone()):
+                raise Conflict('The paused checkpoint changed or the run was cancelled')
+            value['checkpoint_id'] = new_checkpoint_id
+            db.execute("UPDATE settings SET value=? WHERE key='manual_pause'", (json.dumps(value),))
+
     def register_desktop(self,directory):
         from flowcraft.paths import PROJECT_ROOT
         directory=Path(directory).resolve()
@@ -169,13 +227,15 @@ class RuntimeControl:
 
     def _check_elapsed(self, db, *, stopped_at=None):
         settings = dict(db.execute("SELECT key,value FROM settings "
-                                   "WHERE key IN ('started','cancelled','model_paused_at')"))
+                                   "WHERE key IN ('started','cancelled','model_paused_at','manual_pause')"))
         if settings.get('cancelled'):
             raise RunCancelled('Operator cancelled this workflow; completed effects are retained')
         self.require_background()
         started, now = float(settings['started']), time.time()
         if 'model_paused_at' in settings:
             stopped_at = float(settings['model_paused_at'])
+        elif 'manual_pause' in settings:
+            stopped_at = float(json.loads(settings['manual_pause'])['paused_at'])
         elif stopped_at is None or not started <= stopped_at <= now:
             stopped_at = now
         elapsed = max(0.0, stopped_at - started)

@@ -81,6 +81,8 @@ def main(argv=None):
     commands.add_parser('workflow-demo', help='Run the three-node example in a new synthetic workspace')
     status = commands.add_parser('workflow-status', help='Read a saved workflow report and checkpoint count')
     status.add_argument('run_dir', type=Path)
+    pause = commands.add_parser('workflow-pause', help='Ask the executor to pause before dispatching its next step')
+    pause.add_argument('run_dir', type=Path)
     recover = commands.add_parser('workflow-resume', help='Continue a frozen workflow from its latest checkpoint')
     recover.add_argument('run_dir', type=Path)
     recover.add_argument('--plan-choice', help='Choose one of the evidence sources listed in the stopped run')
@@ -157,6 +159,10 @@ def main(argv=None):
                 'api_key_configured': bool(settings.api_key),
                 'frontend_built': (root / 'frontend/dist/index.html').is_file(),
             }
+        elif args.command == 'workflow-pause':
+            from flowcraft.workflows.runner import pause_workflow
+            report = pause_workflow(args.run_dir.resolve())
+            result = {key: report.get(key) for key in ('run_id', 'status', 'checkpoint_id')}
         elif args.command=='workflow-cancel':
             from flowcraft.workflows.runner import cancel_workflow
             result=cancel_workflow(args.run_dir.resolve())

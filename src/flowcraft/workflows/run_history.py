@@ -135,7 +135,8 @@ class RunHistoryIndex:
             else:
                 self._retry.discard(name)
             return
-        if report.get('status') in {'QUEUED', 'RUNNING', 'CANCELLING', 'WAITING_APPROVAL', 'INTERRUPTED', 'NEEDS_REVIEW'}:
+        if report.get('status') in {'QUEUED', 'RUNNING', 'PAUSING', 'PAUSED', 'CANCELLING',
+                                    'WAITING_APPROVAL', 'INTERRUPTED', 'NEEDS_REVIEW'}:
             self._assign_owner(name, report)
         if name in self._owners:
             self._retry.add(name)

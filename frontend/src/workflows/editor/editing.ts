@@ -1,11 +1,28 @@
 import {stable} from '../../shared/stable';
 import {isGoalNode} from '../legacy/types';
-import type {CanvasLayout,WorkflowEdge} from '../types';
+import type {CanvasLayout,SubflowLayout,WorkflowEdge} from '../types';
+import type {PurposeWorkflowSpec} from '../purpose/types';
 import type {EditorWorkflow,EditMetrics,WorkflowFileRef,WorkspaceWorkflow} from './types';
 
 export const emptyLayout=():CanvasLayout=>({positions:{},viewport:null});
 export function workflowFileRef(file:WorkflowFileRef|null):WorkflowFileRef|null {
   return file&&{path:file.path,workflow_id:file.workflow_id,revision:file.revision};
+}
+
+export function retainedPositions(workflow:PurposeWorkflowSpec,positions:CanvasLayout['positions']){
+  const ids=new Set(workflow.nodes.map(node=>node.id));
+  return Object.fromEntries(Object.entries(positions).filter(([id])=>ids.has(id)));
+}
+
+export function retainedSubflows(workflow:PurposeWorkflowSpec,layouts:Record<string,SubflowLayout>){
+  const entries:[string,SubflowLayout][]=[];
+  for(const node of workflow.nodes){
+    if(node.kind!=='purpose'||!node.subflow||!Object.hasOwn(layouts,node.id))continue;
+    const layout=layouts[node.id],steps=new Set(node.subflow.nodes.map(step=>step.id));
+    const positions=Object.fromEntries(Object.entries(layout.positions).filter(([step])=>steps.has(step)));
+    entries.push([node.id,{origin:layout.origin,positions}]);
+  }
+  return Object.fromEntries(entries);
 }
 
 type Snapshot<T extends EditorWorkflow> = {workflow:T;layout:CanvasLayout};

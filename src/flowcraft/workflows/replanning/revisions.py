@@ -123,21 +123,39 @@ def _replace_step(spec, node_id, replacement, prerequisite):
         raise Conflict('The revised graph does not fit the execution contract') from None
 
 
+def apply_route(spec, row):
+    try:
+        prerequisite = NodeSpec.model_validate(row['prerequisite']) if row['prerequisite'] else None
+        replacement = NodeSpec.model_validate(row['replacement'])
+    except ValidationError:
+        raise Conflict('The saved revision has an invalid step') from None
+    if row['added_steps'] != ([prerequisite.id] if prerequisite else []):
+        raise Conflict('The saved revision has an inconsistent list of inserted steps')
+    return _replace_step(spec, row['node_id'], replacement, prerequisite)
+
+
+def active_routes(history):
+    routes = {}
+    for row in history:
+        if row['method'] == 'manual_edit':
+            routes = {step: routes[step] for step in row['edit']['carry']}
+        else:
+            routes[row['node_id']] = row
+    return routes
+
+
 def rebuild_execution_graph(base, history):
     spec = base
-    affected = set()
+    routes = {}
     for index, row in enumerate(history, 1):
-        if row['revision'] != index or row['parent'] != spec.digest or row['node_id'] in affected:
+        if row['revision'] != index or row['parent'] != spec.digest or row['node_id'] in routes:
             raise Conflict('The plan revision chain is inconsistent')
-        affected.add(row['node_id'])
-        try:
-            prerequisite = NodeSpec.model_validate(row['prerequisite']) if row['prerequisite'] else None
-            replacement = NodeSpec.model_validate(row['replacement'])
-        except ValidationError:
-            raise Conflict('The saved revision has an invalid step') from None
-        if row['added_steps'] != ([prerequisite.id] if prerequisite else []):
-            raise Conflict('The saved revision has an inconsistent list of inserted steps')
-        spec = _replace_step(spec, row['node_id'], replacement, prerequisite)
+        if row['method'] == 'manual_edit':
+            from flowcraft.workflows.paused_edit import replay_edit
+            spec, routes = replay_edit(spec, row, routes)
+        else:
+            spec = apply_route(spec, row)
+            routes[row['node_id']] = row
         if spec.digest != row['version']:
             raise Conflict('The saved plan revision changed')
     return spec
@@ -146,7 +164,16 @@ def rebuild_execution_graph(base, history):
 def summarize_history(history):
     fields = ('revision', 'node_id', 'method', 'reason', 'added_steps', 'checkpoint_id', 'evidence_sha256', 'version',
               'previous_tool', 'replacement_tool')
-    return [{key: row[key] for key in (*fields, 'selected') if key in row} for row in history]
+    active = active_routes(history)
+    summary = []
+    for row in history:
+        item = {key: row[key] for key in (*fields, 'selected') if key in row}
+        if row['method'] == 'manual_edit':
+            item['invalidated_steps'] = row['edit']['invalidated_steps']
+        if row['method'] != 'manual_edit' and active.get(row['node_id']) is not row:
+            item['superseded'] = True
+        summary.append(item)
+    return summary
 
 
 def accepts_choice(decision, choice):
@@ -185,7 +212,7 @@ def _browser_archive_revision(validated, control, manifest, snapshot, step, hist
 
     node = next(item for item in validated.spec.nodes if item.id == step)
     offer = (stopped_archive_offer(control, step) if getattr(node, 'tool', None) == 'browser.collect'
-             and not any(row['node_id'] == step for row in history) else None)
+             and step not in active_routes(history) else None)
     if not offer:
         if choice is not None:
             raise Conflict('The observed archive is no longer available')
@@ -219,7 +246,7 @@ def resolve_plan_change(validated, policy, control, manifest, snapshot, failure,
         revision = _browser_archive_revision(validated, control, manifest, snapshot, step, history, validate,
                                              decision=decision, choice=choice)
         return revision or {'node_id': step, 'reason': '已有网页记录可以核对，但来源覆盖或排名尚未证实。请查看采集记录，补充可验证的来源或修订交付范围。', 'options': []}
-    if failure['code'] != 'DATA_INPUT_INVALID' or any(row['node_id'] == step for row in history):
+    if failure['code'] != 'DATA_INPUT_INVALID' or step in active_routes(history):
         return None
     nodes = {node.id: node for node in validated.spec.nodes}
     original = nodes[step]

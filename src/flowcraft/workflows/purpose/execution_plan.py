@@ -136,6 +136,8 @@ def purpose_progress(trace, report):
             status = report['status'] if report['status'] in {
                 'NEEDS_REVIEW', 'CANCELLED', 'REJECTED', 'BUDGET_EXCEEDED', 'CONFLICT'
             } else 'FAILED'
+        elif report['status'] == 'PAUSED' and (completed or set(expansion['steps']).intersection(report.get('next_nodes', ()))):
+            status = 'PAUSED'
         elif 'RUNNING' in steps.values() or completed:
             status = report['status'] if report['status'] in {'CANCELLED', 'INTERRUPTED', 'BUDGET_EXCEEDED'} else 'RUNNING'
         else:

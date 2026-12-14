@@ -40,7 +40,7 @@ export default function DesktopPreview({run}:{run:Run}){
   if(!frame&&(!hasApp||(!hasModernApp&&run.runtime?.execution!=='background')))return null;
   const url=image?.key===key?image.url:null;
   const unavailable=failure?.key===key?failure.message:null;
-  const live=['QUEUED','RUNNING','CANCELLING'].includes(run.status);
+  const live=['QUEUED','RUNNING','PAUSING','CANCELLING'].includes(run.status);
   const stage=frame?STAGES[frame.stage]||'运行画面':'';
   const step=frame&&resolveRunStep(run,frame.node);
   const caption=frame?[frame.application,stage,step?.label].filter(Boolean).join(' · '):'后台应用阶段截图';

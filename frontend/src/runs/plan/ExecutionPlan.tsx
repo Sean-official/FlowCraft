@@ -79,8 +79,8 @@ function GoalChecklist({progress}: {progress:TaskProgress}) {
 // resolve descriptions against the frozen authoring graph, including after a revision.
 export default function ExecutionPlan({workflow, schedule, trace, run, onLocate}: Props) {
   const steps = schedule.map((id,index) => {
-    const added = run?.plan_revisions?.find(change => change.added_steps.includes(id));
-    const swapped = run?.plan_revisions?.find(change => change.node_id === id && change.replacement_tool);
+    const added = run?.plan_revisions?.find(change => !change.superseded && change.added_steps.includes(id));
+    const swapped = run?.plan_revisions?.find(change => !change.superseded && change.node_id === id && change.replacement_tool);
     const {owner,operation}=resolveExecutionStep(workflow,trace,added?.node_id??id);
     const label = swapped?.replacement_tool === 'json.select' ? EXTRACTION_LABEL
       : added?.method === 'json.select' ? EXTRACTION_LABEL
@@ -96,7 +96,7 @@ export default function ExecutionPlan({workflow, schedule, trace, run, onLocate}
       ? Object.entries(trace?.purposes[owner.id]?.evidence ?? {})
         .filter(([, ref]) => ref.node === id).map(([key]) => owner.completion[key]) : [];
     let status = displayNodeStatus(run ?? null, id) ?? 'PENDING';
-    if (status === 'BLOCKED' && (run?.plan_decision || ['RUNNING', 'QUEUED', 'WAITING_APPROVAL'].includes(run?.status ?? ''))) {
+    if (status === 'BLOCKED' && (run?.plan_decision || ['RUNNING', 'QUEUED', 'PAUSING', 'PAUSED', 'WAITING_APPROVAL'].includes(run?.status ?? ''))) {
       status = 'PENDING';
     }
     return {id,label,detail,status,checks,target,materials,parameters,parent:owner?.kind==='purpose'?purposeNodeTitle(owner):null};

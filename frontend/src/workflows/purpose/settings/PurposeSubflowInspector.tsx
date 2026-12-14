@@ -6,15 +6,14 @@ import type {OutputRef} from '../../types';
 import type {ValidationFieldProblem} from '../../ValidationField';
 import {PURPOSE_PORT_LABELS, purposeNodeTitle, defaultPortLabel, formatInputValue} from '../nodeLabels';
 import {choosePurposeStepInput, replacePurposeStep} from '../subflow';
+import {withoutGraphNode} from '../graph';
 import {arePortKindsCompatible, purposeOutputs} from '../operationCatalog';
 import type {PurposeGraph, PurposeNode, PurposeOperation, PurposePortOptions, PurposeSubflow} from '../types';
 import {sameOutputReference} from '../subflowReview';
 
 function withoutOperation(graph: PurposeSubflow, id: string): PurposeSubflow {
   const refersToOther = ([, ref]: [string, OutputRef]) => ref.node !== id;
-  return {...graph, nodes: graph.nodes.filter(node => node.id !== id),
-    bindings: graph.bindings.filter(binding => binding.source.node !== id && binding.target.node !== id),
-    order: graph.order.filter(edge => edge.source !== id && edge.target !== id),
+  return {...withoutGraphNode(graph,id),
     input_map: graph.input_map.filter(item => item.node !== id),
     output_map: Object.fromEntries(Object.entries(graph.output_map).filter(refersToOther)),
     evidence: Object.fromEntries(Object.entries(graph.evidence).filter(refersToOther))};

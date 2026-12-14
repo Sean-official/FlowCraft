@@ -362,6 +362,23 @@ button, input, select, textarea { font-family: inherit; }
 }
 .studio-run-strip .button { min-height: 29px; }
 .studio-run-strip .run-status { font-size: 12px; }
+.studio-run-strip .run-status.pausing { color: #175cd3; background: #eff8ff; }
+.studio-run-strip .run-status.paused { color: var(--warning); background: var(--warning-bg); }
+.run-pause-note { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 12px; }
+.recoverable-runs, .paused-plan-edit { padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.recoverable-runs h2, .paused-plan-edit h2 { margin: 0; font-size: 14px; }
+.recoverable-runs ul, .paused-plan-impact ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.recoverable-runs ul, .paused-plan-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.recoverable-runs ul { max-height: 150px; overflow: auto; }
+.recoverable-runs .button { max-width: 100%; }
+.recoverable-runs .button span { overflow: hidden; text-overflow: ellipsis; }
+.recoverable-runs > .button { margin-top: 6px; }
+.paused-plan-edit header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.paused-plan-edit p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.paused-plan-impact { margin-top: 10px; overflow: auto; max-height: 140px; }
+.paused-plan-impact-groups { display: flex; flex-wrap: wrap; gap: 8px; }
+.paused-plan-impact-groups section { flex: 1 1 135px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.paused-plan-impact-groups li { color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
 .studio-progress { display: flex; margin-right: auto; gap: 7px; align-items: center; white-space: nowrap; color: var(--muted); font-size: 11px; }
 .studio-progress progress { width: clamp(30px, 8vw, 72px); height: 6px; accent-color: var(--primary); }
 .studio-context {

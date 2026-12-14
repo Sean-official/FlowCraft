@@ -30,7 +30,8 @@ MANAGED_RESULT_VERSIONS = {'file.copy': 1, 'text.write': 1, 'text.index': 1, 'ar
 class TaskTools:
     def __init__(self, policy, ledger, control, run_id, *, gateway=None, event=None, background_factory=None,
                  workflow_version=None, browser_authorized=False, content_authorized=False, content_gateway=None,
-                 register_cache=None, browser_collection=None, material_cache=None, browser_site=None):
+                 register_cache=None, browser_collection=None, material_cache=None, browser_site=None,
+                 artifact_revision=None):
         self.policy,self.ledger,self.control,self.run_id = policy,ledger,control,run_id
         self.gateway,self.event,self.background_factory = gateway,event,background_factory
         self.workflow_version=workflow_version
@@ -41,6 +42,7 @@ class TaskTools:
         self.content_gateway=content_gateway
         self.material_cache = material_cache
         self.register_cache=register_cache
+        self.artifact_revision = artifact_revision
 
     def prepared_bytes(self, node, content, suffix='.bin'):
         if len(content)>self.policy.max_bytes:
@@ -51,7 +53,9 @@ class TaskTools:
                                       for p in (intended,intended.parent)):
             raise Denied('Internal artifact directory cannot be a symbolic link')
         directory.mkdir(parents=True,exist_ok=True)
-        path = self.policy.bound(directory/(node+suffix))
+        # A recomputation must never overwrite the evidence of an older checkpoint.
+        revision = f'-r{self.artifact_revision}' if self.artifact_revision else ''
+        path = self.policy.bound(directory/(node+revision+suffix))
         if path.exists():
             if path.read_bytes()!=content:
                 raise Conflict('Prepared artifact differs from the saved node result')

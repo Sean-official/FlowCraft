@@ -44,7 +44,7 @@ export type BusinessAgent = {status:string;waiting_inputs:Record<string,OutputRe
   outputs:Record<string,{node:string;output:string;kind:string;sha256:string}>;steps:Record<string,StepReceipt>};
 export type PlanRevision = {revision:number;node_id:string;reason:string;added_steps:string[];method:string;
   previous_tool?:string;replacement_tool?:string;
-  evidence_sha256?:string;selected?:string};
+  evidence_sha256?:string;selected?:string;superseded?:boolean};
 export type TaskProgress = {
   state:'UNDECLARED'|'IN_PROGRESS'|'NEEDS_REVIEW'|'VERIFIED'; verified:number; total:number;
   items:{kind:'completion'|'deliverable'; label:string; state:'PENDING'|'VERIFIED'|'MISSING'|'UNAVAILABLE'}[];
@@ -54,6 +54,14 @@ export type PlanDecision = {node_id:string;reason:string;options?:string[];evide
   kind?:'browser_archive';archive_label?:string;archive_scope?:string;decline_option?:string;
   option_counts?:Record<string,number>;
   option_methods?:Record<string,'field_mapping'|'extract_table'|'merge_tables'|'select_table'>};
+export type RunCheckpoint = {version:string;checkpoint_id:string};
+export type PausedPlanPreview = {
+  preview_digest:string;
+  invalidated_steps:string[];
+  retained_steps:string[];
+  pending_steps:string[];
+  purpose_trace:PurposeTrace;
+};
 export type Run = {run_id:string;workflow_id?:string;workflow_file?:FrozenWorkflowFile;started_utc?:string;format_retired?:boolean;version:string;status:string;nodes:Record<string,string>;outputs:Record<string,Record<string,unknown>>;goal_evidence?:Record<string,GoalEvidence>;error_type?:string;failure?:Failure|null;events?:RunEvent[];workflow?:V3WorkflowSpec;checkpoint_id?:string;pending_approval?:PendingApproval|null;live_approval?:LiveBackgroundApproval|null;schedule?:string[];editing?:EditingProvenance;editing_layout?:CanvasLayout;options?:{execution?:'background'};desktop_preview?:DesktopPreview|null;current_action?:{node:string;action:string;application:string;step:number;total:number};runtime?:{model_calls:number;tokens_charged:number;actions:number;execution?:'background'|'legacy';cancel_requested:boolean};
   reused_outputs?:Record<string,ReusedOutput>;purpose_document?:PurposeWorkflowSpec;purpose_progress?:Record<string,PurposeCardProgress>;purpose_trace?:PurposeTrace;authored_version?:string;review?:RunReview;model_failure?:RunModelFailure;can_continue_model?:true;can_retry_unknown_model?:true;
   business_agents?:Record<string,BusinessAgent>;
@@ -78,7 +86,7 @@ export function isCompletedNodeStatus(status:string) {
 
 export const STATUS:Record<string,string> = {
   DRAFT:'待校验',PENDING:'待执行',QUEUED:'排队中',RUNNING:'执行中',SUCCEEDED:'已完成',REUSED:'已复用',FAILED:'执行失败',
-  BLOCKED:'已阻断',WAITING_APPROVAL:'等待审批',REJECTED:'已拒绝',INTERRUPTED:'已中断',NEEDS_REVIEW:'需人工核对',
+  BLOCKED:'已阻断',WAITING_APPROVAL:'等待审批',PAUSING:'正在暂停',PAUSED:'已暂停',REJECTED:'已拒绝',INTERRUPTED:'已中断',NEEDS_REVIEW:'需人工核对',
   CONFLICT:'资源冲突',CANCELLING:'正在取消',CANCELLED:'已取消',BUDGET_EXCEEDED:'预算已用尽',
   MODEL_UNCONFIRMED:'AI 处理已停止',MODEL_FAILED:'AI 处理失败',
 };

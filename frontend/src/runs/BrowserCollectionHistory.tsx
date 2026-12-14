@@ -46,7 +46,7 @@ export type BrowserHistoryTurn = {
 };
 export type BrowserHistoryPage = {turns: BrowserHistoryTurn[]; next_after: number | null};
 
-const LIVE = ['QUEUED', 'RUNNING', 'CANCELLING'];
+const LIVE = ['QUEUED', 'RUNNING', 'PAUSING', 'CANCELLING'];
 const ACTIONS: Record<string, string> = {click: '点击', search: '搜索', fill_query:'输入授权关键词',press_enter:'按 Enter 提交',
   switch_tab: '切换标签页', scroll: '滚动', back: '返回', wait: '等待'};
 const DECISIONS: Record<string, string> = {act: '操作页面', record: '记录条目', capture: '保存页面', skip: '跳过页面', finish: '结束采集', blocked: '报告阻碍', invalid: '无效决策'};

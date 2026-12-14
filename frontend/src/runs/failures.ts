@@ -46,7 +46,7 @@ export function displayNodeStatus(run:Run|null, node:string) {
 
 export function displayPurposeProgress(run:Run|null) {
   if (!run) return undefined;
-  const waiting = !!run.plan_decision || ['QUEUED', 'RUNNING', 'WAITING_APPROVAL'].includes(run.status);
+  const waiting = !!run.plan_decision || ['QUEUED', 'RUNNING', 'PAUSING', 'PAUSED', 'WAITING_APPROVAL'].includes(run.status);
   const visibleState = (status:string) => waiting && status === 'BLOCKED' ? 'PENDING' : status;
   const nodes = Object.fromEntries(Object.entries(run.nodes).map(([id, status]) => [id, visibleState(status)]));
   const purposes = Object.fromEntries(Object.entries(run.purpose_progress ?? {}).map(([id, card]) => [id, {
