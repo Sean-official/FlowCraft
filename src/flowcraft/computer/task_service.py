@@ -193,8 +193,7 @@ def _audit_session(run_id):
     ledger = safe(session / "computer.sqlite3")
     registry = safe(session.parent / "computer-control.sqlite3")
     audit = {"state": "NOT_STARTED", "unconfirmed_action_ids": [], "errors": []}
-    ids = set()
-    local_verified, indexed_verified = set(), set()
+    local, indexed = {}, {}
     present = ledger.exists() or session.exists()
 
     def rows(path, query, parameters=()):
@@ -207,34 +206,33 @@ def _audit_session(run_id):
 
     try:
         if ledger.exists():
-            for action_id, state in rows(ledger, "SELECT id,state FROM actions"):
-                if state != "VERIFIED":
-                    ids.add(action_id)
-                else:
-                    local_verified.add(action_id)
+            local = dict(rows(ledger, "SELECT id,state FROM actions"))
         elif present:
             audit["errors"].append("session_ledger_missing")
     except Exception as error:
         audit["errors"].append("session_ledger_" + type(error).__name__)
     try:
         if registry.exists():
-            indexed = rows(registry, "SELECT id,state FROM actions WHERE directory=?", (str(session),))
+            indexed_rows = rows(registry, "SELECT id,state FROM actions WHERE directory=?", (str(session),))
+            indexed = dict(indexed_rows)
             if indexed and not ledger.exists():
                 audit["errors"].append("indexed_session_ledger_missing")
             present = present or bool(indexed)
-            for action_id, state in indexed:
-                if state != "VERIFIED":
-                    ids.add(action_id)
-                else:
-                    indexed_verified.add(action_id)
+            if len(indexed_rows) != len(indexed):
+                audit["errors"].append("duplicate_indexed_action")
         elif ledger.exists():
             audit["errors"].append("session_registry_missing")
     except Exception as error:
         audit["errors"].append("session_registry_" + type(error).__name__)
-    audit["unconfirmed_action_ids"] = sorted(ids)
-    audit["state"] = "UNKNOWN" if ids or audit["errors"] else "CLEAR" if present else "NOT_STARTED"
-    if audit['state'] == 'CLEAR' and local_verified == indexed_verified:
-        audit['verified_count'] = len(local_verified)
+    if local != indexed:
+        audit["errors"].append("intent_stores_disagree")
+    audit["unconfirmed_action_ids"] = sorted(action_id for action_id in local.keys() | indexed.keys()
+        if local.get(action_id) != "VERIFIED" or indexed.get(action_id) != "VERIFIED")
+    if audit["unconfirmed_action_ids"] or audit["errors"]:
+        audit["state"] = "UNKNOWN"
+    elif present:
+        audit["state"] = "CLEAR"
+        audit["verified_count"] = len(local)
     return audit
 
 
@@ -246,6 +244,7 @@ def _passed(result):
         and result.get("desktop_released") is True
         and result.get("worker_released") is True
         and result.get("worker_exit_code") == 0
+        and result.get("session_ledger", {}).get("state") == "CLEAR"
         and not any(
             result.get(key) for key in ("error_type", "stopped", "worker_timeout", "input_desktop_changed")
         )
@@ -387,7 +386,9 @@ def _run(path, sha, provider_name, *, on_start=None, run_id=None, workflow=False
         if api and desktop:
             try:
                 api.close(desktop)
-                deadline = time.monotonic() + 3
+                # The desktop can outlive both the fixture and its worker.
+                # Observe disposal without sending another close or terminating helpers.
+                deadline = time.monotonic() + (CLEANUP_GRACE if provider_name == 'native-fixture' else 3)
                 while desktop_name in api.names() and time.monotonic() < deadline:
                     time.sleep(0.05)
                 result["desktop_released"] = desktop_name not in api.names()

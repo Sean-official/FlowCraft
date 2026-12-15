@@ -190,7 +190,9 @@ test('selects a table at the checkpoint and retains the revision in the same run
   await tree(page).getByRole('button',{name:filename,exact:true}).click();
   const canvas = page.locator('.purpose-graph');
   const legend = page.getByRole('region',{name:'画布计划与进度'});
-  await expect(legend).toHaveText('原计划');
+  await expect(legend).toHaveCount(0);
+  await expect(canvas.getByTestId(/^task-/)).toHaveCount(3);
+  await expect(page.getByRole('button',{name:'查看计划',exact:true})).toHaveAttribute('title',/设置停点/);
   await expect(canvas.getByTestId('task-publish')).toContainText('导出交接台账');
   await expect(page.locator('[aria-label^="数据 查找原始台账 · 匹配文件 到 导出交接台账"] .react-flow__edge-path')).toHaveAttribute('d',/^M/);
   await expect(canvas.getByTestId('task-verify')).toBeInViewport({ratio:.9});
@@ -207,7 +209,9 @@ test('selects a table at the checkpoint and retains the revision in the same run
   const describe = async()=>(await request.get(runPath,{headers})).json();
   const review = page.getByRole('region',{name:'运行计划需要你的决定'});
   await expect(review).toContainText('导出交接台账',{timeout:35000});
-  await legend.getByRole('button',{name:'已暂停 · 查看调整'}).click();
+  await expect(legend.locator('progress')).toHaveAttribute('value','1');
+  await expect(legend.locator('progress')).toHaveAttribute('max','3');
+  await legend.getByRole('button',{name:'需人工核对 · 选择数据'}).click();
   await expect(review.getByRole('heading')).toBeFocused();
   await expect(canvas.getByTestId('task-find')).toHaveAttribute('data-execution-state','SUCCEEDED');
   await expect(canvas.getByTestId('task-find')).toHaveCSS('background-color','rgb(204, 235, 216)');
@@ -283,8 +287,11 @@ test('selects a table at the checkpoint and retains the revision in the same run
   await history.screenshot({path:join(evidenceDir,'revision.png')});
   await expect(page.getByRole('region',{name:'运行计划需要你的决定'})).toHaveCount(0);
   const transfer = page.waitForEvent('download');
-  await page.locator(`a[download][href*="/deliveries/runs/${run_id}/outputs/publish/path"]`).click();
+  const response=page.waitForResponse(res=>res.url().endsWith(`/deliveries/runs/${run_id}/outputs/publish/path`));
+  await page.getByRole('region',{name:'交付成果'}).getByRole('button',{name:'下载文件 '+target,exact:true}).click();
+  expect((await response).ok()).toBe(true);
   const downloaded = await transfer;
+  expect(downloaded.suggestedFilename()).toBe(target);
   await downloaded.saveAs(join(evidenceDir,'result.csv'));
   expect(await readFile(join(evidenceDir,'result.csv'))).toEqual(published);
   await writeFile(join(evidenceDir,'evidence.json'),JSON.stringify({
@@ -325,6 +332,7 @@ test('places the verified extraction inside the purpose card that owns its input
   const [extraction] = result.plan_revisions[0].added_steps;
   const task = page.getByTestId('task-runtime:'+extraction);
   await expect(page.locator('.studio-run-strip .studio-progress').first()).toContainText('1/1 节点');
+  await expect(page.locator('.studio-run-strip .studio-progress').first()).toContainText('2/2 步');
   await expect(page.getByTestId('task-inventory')).toContainText('2/2 步');
   await expect(task).toHaveAttribute('data-purpose-parent','inventory');
   await expect(task).toHaveAttribute('data-execution-state','SUCCEEDED');

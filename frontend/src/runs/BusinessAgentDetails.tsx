@@ -14,10 +14,10 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
     {Object.entries(agent.waiting_inputs).map(([name,ref],index)=>{
       const label=ports.find(port=>port.name===name)?.label;
       const source=purposeSourceLabel(run.purpose_document,run.purpose_trace,ref);
-      return <p key={name}>等待材料 · {label||`材料 ${index+1}`}
+      return <p key={name}>正在等待「{label||`材料 ${index+1}`}」
         {source&&<small>（来自{source}）</small>}</p>;
     })}
-    {agent.waiting_for.length>0&&<p>等待完成 · {agent.waiting_for.map((id,index)=>{
+    {agent.waiting_for.length>0&&<p>正在等待这些步骤完成 · {agent.waiting_for.map((id,index)=>{
       return purposeExecutionLabel(run.purpose_document,run.purpose_trace,id)||`前序步骤 ${index+1}`;
     }).join('、')}</p>}
     <ul aria-label="实际执行的步骤">{Object.entries(agent.steps).map(([id,step])=>{
@@ -29,14 +29,17 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
         const index=materials.findIndex(([id])=>id===name);
         return index<0?'本次绑定的材料':materials[index][1].label?.trim()||`材料 ${index+1}`;
       };
-      return <li key={id}>{title} · {step.reused_from?'已复用':STATUS[step.status]||(step.calls?'已执行':'待执行')}
-        {!!step.unconfirmed_requests&&<small> · 另有 {step.unconfirmed_requests} 条请求等待核对</small>}
-        {!!step.decision?.tool_calls.length&&<ol>{step.decision.tool_calls.map(call=><li key={call.number}>
-          {runToolLabel(call.tool)} · {call.status==='VERIFIED'?'结果已核验':STATUS[call.status]||'结果未确认'}
-          <small> · {isManagedArtifactPath(call.source.path)?materialLabel(call.material):call.source.path}</small>
-        </li>)}</ol>}
-        {recipe&&<button className="button secondary" type="button" onClick={()=>onAdopt(recipe,id)}>采用为可编辑固定步骤</button>}
+      return <li key={id}>{title} · {step.reused_from?'使用上次保存的结果':STATUS[step.status]||'状态未记录'}
+        {!!step.unconfirmed_requests&&<small> · 有 {step.unconfirmed_requests} 次请求的结果需核对</small>}
+        {!!step.decision?.tool_calls.length&&<details className="intermediate-files"><summary>查看材料处理记录</summary>
+          <ol>{step.decision.tool_calls.map(call=><li key={call.number}>
+            {runToolLabel(call.tool)} · {call.status==='VERIFIED'?'结果已核验':STATUS[call.status]||'结果未确认'}
+            <small> · {isManagedArtifactPath(call.source.path)?materialLabel(call.material):call.source.path}</small>
+          </li>)}</ol>
+        </details>}
+        {recipe&&<button className="button secondary" type="button" onClick={()=>onAdopt(recipe,id)}>将这次做法保存为可编辑步骤</button>}
         <details className="intermediate-files"><summary>技术详情</summary>
+          <p>执行步骤 <code>{id}</code> · 状态 <code>{step.status}</code></p>
           <p>执行 {step.calls} 次 · 模型请求 {step.model_calls} 次</p>
           {step.decision?.discoveries.map((entry,index)=><p key={index}>查询可用工具 · {entry.available.map(runToolLabel).join('、')||'无匹配项'}
             {!!entry.authorization_required.length&&` · 需授权 ${entry.authorization_required.map(runToolLabel).join('、')}`}</p>)}

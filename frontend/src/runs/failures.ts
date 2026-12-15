@@ -1,6 +1,6 @@
 import {legacyFailure,structuredFailure} from '../shared/failures';
 import type {Failure} from '../shared/failures';
-import type {ModelFailureKind,Run} from './types';
+import {activeBackgroundApproval, type ModelFailureKind, type Run, type RunReviewKind} from './types';
 
 const modelMessages:Record<ModelFailureKind,string> = {
   not_sent: '系统未能向模型服务发送请求，已停止后续步骤。',
@@ -14,6 +14,7 @@ const rejectionReasons = new Map([
   ['MODEL_QUOTA', '模型服务的用量额度不足，本次处理已停止。'],
   ['MODEL_RATE_LIMIT', '模型服务限制了本次请求频率，后续步骤已停止。'],
 ]);
+const reviewStates=new Set(['NEEDS_REVIEW','FAILED','INTERRUPTED','PAUSED']);
 
 export function modelRunFailure(run:Run|null|undefined) {
   if (!run || run.format_retired) return null;
@@ -31,9 +32,33 @@ export function modelRunFailure(run:Run|null|undefined) {
   return {kind, node_id, title: kind === 'outcome_unknown' ? 'AI 处理已停止' : 'AI 处理失败', message};
 }
 
-export function displayRunStatus(status:string, kind?:ModelFailureKind) {
+export function displayRunStatus(status:string, kind?:ModelFailureKind, review?:RunReviewKind) {
   if (kind === 'outcome_unknown') return 'MODEL_UNCONFIRMED';
+  if (!kind && review && reviewStates.has(status)) {
+    return review === 'result_review' ? 'UNKNOWN' : 'NEEDS_REVIEW';
+  }
   return kind ? 'MODEL_FAILED' : status;
+}
+
+export function requiresResultReview(run:Run|null|undefined) {
+  if(!run||run.format_retired||run.plan_decision||modelRunFailure(run))return false;
+  return reviewStates.has(run.status)&&(run.status==='NEEDS_REVIEW'||run.error_type==='ReplayBlocked'||run.failure?.code==='NEEDS_REVIEW');
+}
+
+export function runReviewKind(run:Run|null):RunReviewKind|undefined {
+  if (!run || run.format_retired || modelRunFailure(run) || !reviewStates.has(run.status)) {
+    return undefined;
+  }
+  if (run.plan_decision) {
+    return run.plan_decision.kind!=='browser_archive' && (run.plan_decision.options?.length??0)>1
+      ? 'plan_choice' : 'plan_review';
+  }
+  return requiresResultReview(run) ? 'result_review' : undefined;
+}
+
+export function runReviewNode(run:Run) {
+  return run.plan_decision?.node_id || modelRunFailure(run)?.node_id || run.failure?.node_id
+    || Object.keys(run.nodes).find(node => run.nodes[node] === 'NEEDS_REVIEW') || run.next_nodes?.[0];
 }
 
 export function displayNodeStatus(run:Run|null, node:string) {
@@ -41,6 +66,11 @@ export function displayNodeStatus(run:Run|null, node:string) {
   const model = modelRunFailure(run);
   const status = run.nodes[node];
   if (model?.node_id === node) return displayRunStatus(status, model.kind);
+  if (activeBackgroundApproval(run)?.node_id===node) return 'WAITING_APPROVAL';
+  if (run.plan_decision?.node_id===node) return 'NEEDS_REVIEW';
+  if (requiresResultReview(run) && runReviewNode(run)===node) return 'UNKNOWN';
+  if (run.status==='PAUSED' && run.paused_before===node) return 'PAUSED';
+  if (run.status==='INTERRUPTED' && run.next_nodes?.[0]===node) return 'INTERRUPTED';
   return status === 'SUCCEEDED' && Object.hasOwn(run.reused_outputs ?? {}, node) ? 'REUSED' : status;
 }
 
@@ -70,14 +100,19 @@ export function displayPurposeProgress(run:Run|null) {
     }
   }
   const model = modelRunFailure(run);
-  if (model) {
-    const status = displayRunStatus(run.status, model.kind);
-    const origin = run.purpose_trace?.steps[model.node_id];
+  const attentionId=model?.node_id || activeBackgroundApproval(run)?.node_id || run.plan_decision?.node_id
+    || (requiresResultReview(run) ? runReviewNode(run)
+      : run.status==='PAUSED' ? run.paused_before : run.status==='INTERRUPTED' ? run.next_nodes?.[0] : undefined);
+  if (attentionId) {
+    const status=displayNodeStatus(run,attentionId);
+    const origin = run.purpose_trace?.steps[attentionId];
     const card = origin && purposes[origin.node];
-    if (origin?.step && card) purposes[origin.node] = {
-      ...card, status, steps: {...card.steps, [origin.step]: status}, failure: undefined,
-    };
-    else nodes[origin?.node ?? model.node_id] = status;
+    if (status) {
+      if (origin?.step && card) purposes[origin.node] = {
+        ...card, status, steps: {...card.steps, [origin.step]: status}, failure: model||status==='UNKNOWN'?undefined:card.failure,
+      };
+      else nodes[origin?.node ?? attentionId] = status;
+    }
   }
   return {nodes, purposes};
 }
@@ -87,6 +122,7 @@ export function runFailure(run:Run|null):Failure|null{
   if(run.format_retired)return structuredFailure(run.failure);
   const model = modelRunFailure(run);
   if (model) return {code: 'MODEL_EXECUTION_FAILED', title: model.title, message: model.message, node_id: model.node_id, next_step: ''};
+  if(run.status==='PAUSED'&&run.failure)return structuredFailure(run.failure);
   if(!['FAILED','NEEDS_REVIEW','CONFLICT','BUDGET_EXCEEDED','REJECTED'].includes(run.status))return null;
   if(run.status==='REJECTED'&&!run.failure)return null;
   const failure=structuredFailure(run.failure)||legacyFailure(run.error_type||(run.status==='NEEDS_REVIEW'?'ReplayBlocked':run.status==='BUDGET_EXCEEDED'?'BudgetExceeded':run.status==='CONFLICT'?'Conflict':'UnknownError'));

@@ -5,6 +5,18 @@ import stat
 from flowcraft.execution.file_policy import Denied, FilePolicy
 
 
+WORKFLOW_SUFFIX = ".workflow"
+WORKFLOW_SUFFIXES = (WORKFLOW_SUFFIX, ".workflow.json")
+
+
+def workflow_stem(filename: str) -> str:
+    """Strip the complete current or legacy workflow extension exactly once."""
+    for suffix in WORKFLOW_SUFFIXES:
+        if filename.casefold().endswith(suffix):
+            return filename[:-len(suffix)]
+    return filename
+
+
 _SENSITIVE_NAMES = frozenset({
     "secrets", "secret", "credentials", "credential", "credential-store", "keyring", "keystore",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "authorized_keys", "known_hosts",

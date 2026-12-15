@@ -13,7 +13,7 @@ import stat
 
 from flowcraft.execution.file_policy import Conflict, Denied, FilePolicy
 from flowcraft.execution.failures import tagged
-from flowcraft.workspace.paths import _private_name, workspace_metadata_path, workspace_path_parts
+from flowcraft.workspace.paths import WORKFLOW_SUFFIXES, _private_name, workspace_metadata_path, workspace_path_parts
 
 
 LIMIT = 200
@@ -62,7 +62,7 @@ def list_workspace(policy: FilePolicy, relative: str = "", *, name="", suffix=""
     entries = heapq.nsmallest(limit + 1, (
         row for row in _visible_entries(policy, directory, parts, check=check)
         if (kind == "all" or row["kind"] == kind) and name in row["name"].casefold()
-        and (not workflows_only or row["kind"] == "directory" or row["name"].casefold().endswith(".json"))
+        and (not workflows_only or row["kind"] == "directory" or row["name"].casefold().endswith(WORKFLOW_SUFFIXES))
         and (not suffix or (row["kind"] == "file" and row["name"].casefold().endswith("." + suffix)))
         and (include is None or include(row["path"]))
         and (cursor is None or _entry_key(row) > cursor)

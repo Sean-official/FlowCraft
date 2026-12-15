@@ -136,25 +136,43 @@ class ComputerSession:
         value={k:b[k] for k in ('pid','created','desktop') if k in b}
         return digest(value if len(value)==3 else b)
     def _import_unresolved(self):
-        # The index is an accelerator, not authority to erase old unknown UI
-        # effects by deleting a file or selecting a new session/action UUID.
+        # Only a matching pair of verified records clears a previous intent.
+        # Rebuilding an index or picking a new session must keep any doubt.
         with self.db(registry=True) as index:
             index.execute('BEGIN IMMEDIATE')
+            indexed = {(row['session'], row['id']): row for row in
+                       index.execute('SELECT resource,session,id,state FROM actions')}
+            locally_verified = set()
             for path in self.directory.parent.glob('*/computer.sqlite3'):
                 if path.parent==self.directory:continue
                 try:
                     old=sqlite3.connect(safe(path).as_uri()+'?mode=ro',uri=True,timeout=2)
-                    try:rows=old.execute("SELECT id,state,record FROM actions WHERE state!='VERIFIED'").fetchall()
+                    try:rows=old.execute('SELECT id,state,record FROM actions').fetchall()
                     finally:old.close()
+                    if not rows:
+                        continue
+                    previous=json.loads(safe(path.parent/'session.json').read_text(encoding='utf-8'))
+                    previous_id=canonical_uuid(previous['session_id'])
+                    directory=str(path.parent)
                     for action_id,state,raw in rows:
                         value=json.loads(raw);resource=value.get('resource')
-                        if not isinstance(resource,str) or len(resource)!=64:raise ValueError()
-                        previous=json.loads(safe(path.parent/'session.json').read_text(encoding='utf-8'))
-                        previous_id=canonical_uuid(previous['session_id'])
-                        index.execute('INSERT OR IGNORE INTO actions VALUES(?,?,?,?,?)',
-                            (resource,previous_id,action_id,state,str(path.parent)))
+                        if (not isinstance(resource,str) or len(resource)!=64
+                                or state not in {'IN_FLIGHT','UNKNOWN','VERIFIED'}):
+                            raise ValueError()
+                        key = (previous_id, action_id)
+                        if state == 'VERIFIED':
+                            locally_verified.add(key)
+                        saved = indexed.get(key)
+                        if saved is None:
+                            index.execute('INSERT INTO actions VALUES(?,?,?,?,?)',
+                                (resource,previous_id,action_id,'UNKNOWN' if state=='VERIFIED' else state,directory))
+                        elif saved['resource'] != resource:
+                            raise ValueError()
                 except (OSError,ValueError,KeyError,sqlite3.Error):
                     raise ReplayBlocked('Historical computer action records require review') from None
+            for (session_id, action_id), saved in indexed.items():
+                if saved['state'] == 'VERIFIED' and (session_id, action_id) not in locally_verified:
+                    index.execute("UPDATE actions SET state='UNKNOWN' WHERE session=? AND id=?", (session_id, action_id))
     @staticmethod
     def _manifest_controls(o):
         values=[]
@@ -167,7 +185,8 @@ class ComputerSession:
         return values
     def _unresolved(self,capture):
         with self.db() as db:
-            if db.execute("SELECT 1 FROM actions WHERE state!='VERIFIED' LIMIT 1").fetchone():
+            unresolved = db.execute("SELECT 1 FROM actions WHERE state!='VERIFIED' LIMIT 1").fetchone()
+            if self.status['state'] == 'UNKNOWN' or unresolved:
                 raise ReplayBlocked('An unconfirmed computer action needs review; no new action or backend retry')
         with self.db(registry=True) as db:
             if db.execute("SELECT 1 FROM actions WHERE resource=? AND state!='VERIFIED' LIMIT 1",(self._resource(capture),)).fetchone():
@@ -190,6 +209,7 @@ class ComputerSession:
         self._check()
         try:
             capture = self.backend.capture()
+            captured_monotonic = time.monotonic()
         except WindowRenderUnavailable as error:
             self.event('frame_unavailable', {'attempts': [{'method': method, 'reason': reason}
                                                         for method, reason in error.render_attempts]})
@@ -198,7 +218,7 @@ class ComputerSession:
         frame_id=str(uuid.uuid4());path=self.directory/'frames'/(frame_id+'.png')
         import os
         with safe(path).open('xb') as stream:stream.write(capture.png);stream.flush();os.fsync(stream.fileno())
-        observation=Observation(self.session_id,frame_id,path,hashlib.sha256(capture.png).hexdigest(),time.monotonic(),capture)
+        observation=Observation(self.session_id,frame_id,path,hashlib.sha256(capture.png).hexdigest(),captured_monotonic,capture)
         metadata={**observation.public(),'controls':self._manifest_controls(observation),
                   'sha256':observation.sha256,'binding_digest':digest(capture.binding),
                   'geometry':list(capture.geometry),'captured_monotonic':observation.captured_monotonic,
@@ -474,6 +494,17 @@ class ComputerSession:
                         receipt = None
                     if receipt is not None:
                         record['dispatch_receipt'] = receipt
+                        # Preserve what the sender acknowledged before waiting
+                        # for the action's independent postcondition.
+                        try:
+                            with self.db() as db:
+                                saved = db.execute("UPDATE actions SET record=? WHERE id=? AND state='IN_FLIGHT'",
+                                                   (json.dumps(record),action_id))
+                                if saved.rowcount != 1:
+                                    raise ReplayBlocked('Computer dispatch intent disappeared')
+                        except Exception:
+                            stage = 'dispatch_receipt'
+                            raise
             stage = 'effect_observation'
             self._check()
             deadline=time.monotonic()+3;after=None
@@ -495,8 +526,16 @@ class ComputerSession:
             else:raise Conflict('Computer action effect was not independently confirmed')
             stage = 'ledger_commit'
             record.update(state='VERIFIED',after_frame_id=after.frame_id)
-            with self.db() as db:db.execute('UPDATE actions SET state=?,record=? WHERE id=?',('VERIFIED',json.dumps(record),action_id))
-            with self.db(registry=True) as db:db.execute('UPDATE actions SET state=? WHERE session=? AND id=?',('VERIFIED',self.session_id,action_id))
+            with self.db() as db:
+                saved = db.execute("UPDATE actions SET state='VERIFIED',record=? WHERE id=? AND state='IN_FLIGHT'",
+                                   (json.dumps(record),action_id))
+                if saved.rowcount != 1:
+                    raise ReplayBlocked('Computer action intent disappeared')
+            with self.db(registry=True) as db:
+                saved = db.execute("UPDATE actions SET state='VERIFIED' WHERE session=? AND id=? AND state='IN_FLIGHT'",
+                                   (self.session_id,action_id))
+                if saved.rowcount != 1:
+                    raise ReplayBlocked('Computer resource intent disappeared')
             self.status['state']='ACTIVE'
         except Exception as error:
             import traceback
@@ -506,13 +545,16 @@ class ComputerSession:
                 except Exception:record['failure_readback']='unavailable'
             record['error_trace']=[{'file':Path(f.filename).name,'line':f.lineno,'function':f.name}
                                    for f in traceback.extract_tb(error.__traceback__)]
-            with self.db() as db:db.execute('UPDATE actions SET state=?,record=? WHERE id=?',('UNKNOWN',json.dumps(record),action_id))
-            with self.db(registry=True) as db:db.execute('UPDATE actions SET state=? WHERE session=? AND id=?',('UNKNOWN',self.session_id,action_id))
             self.status.update(state='UNKNOWN',unconfirmed_action={
                 'action_id':action_id,'action':action.action,'backend':prepared.backend,
                 'before_frame_id':o.frame_id,'error_type':type(error).__name__})
             if 'failure_readback' in record:self.status['unconfirmed_action']['readback']=record['failure_readback']
-            self.current=None;self.event('action_unknown',record);raise
+            self.current=None
+            try:
+                with self.db() as db:db.execute('UPDATE actions SET state=?,record=? WHERE id=?',('UNKNOWN',json.dumps(record),action_id))
+            finally:
+                with self.db(registry=True) as db:db.execute('UPDATE actions SET state=? WHERE session=? AND id=?',('UNKNOWN',self.session_id,action_id))
+            self.event('action_unknown',record);raise
         self.event('action_verified',record);return record
     def close(self):
         if self.closed:return self.status.get('cleanup',{})

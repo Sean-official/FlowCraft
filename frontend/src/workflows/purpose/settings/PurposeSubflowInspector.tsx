@@ -33,11 +33,12 @@ function StepDiff({before, after, portOptions}: {before: PurposeOperation; after
         '必需字段': operation.output.required_fields?.join('、')};
     }
     const tool = operation.kind === 'computer' ? 'app.background_artifact' : operation.tool;
-    const inputs = Object.fromEntries(Object.entries(operation.inputs).map(([key, value]) => [TOOLS[tool].fields[key]?.label || key, formatInputValue(value)]));
+    const inputs = Object.fromEntries(Object.entries(operation.inputs).map(([key, value], index) =>
+      [TOOLS[tool].fields[key]?.label || `其他配置 ${index + 1}`, formatInputValue(value)]));
     if (operation.kind === 'computer') {
       const index = portOptions.capabilities?.findIndex(item=>item.id===operation.capability) ?? -1;
-      return {...inputs, '后台应用能力': index<0 ? '原应用不可用' : portOptions.capabilities?.[index].name || '应用 '+(index+1),
-        '操作任务': operation.task, '产物类型': PURPOSE_PORT_LABELS[operation.output.kind], '产物格式': operation.output.format};
+      return {...inputs, '要操作的应用': index<0 ? '原应用不可用' : portOptions.capabilities?.[index].name || '应用 '+(index+1),
+        '操作任务': operation.task, '结果类型': PURPOSE_PORT_LABELS[operation.output.kind], '结果格式': operation.output.format};
     }
     return {...inputs, '操作': purposeNodeTitle(operation), '处理方式': TOOLS[tool].title};
   };
@@ -141,7 +142,7 @@ export function PurposeSubflowInspector({node, outerGraph, subflow, baseline, se
   const before = baseline?.nodes.find(step => step.id === selected);
   const current = actual || before;
   return <>
-    {current && <section className="purpose-step-settings" aria-label="内部步骤配置">
+    {current && <section className="purpose-step-settings" aria-label="步骤配置">
       <header><strong>{purposeNodeTitle(current)}</strong>
         {actual && !readOnly && <button type="button" className="purpose-icon-button" aria-label={`移除步骤 ${purposeNodeTitle(current)}`}
           onClick={() => {onChange(withoutOperation(subflow, current.id)); onRemove();}}><Trash2 size={15} /></button>}

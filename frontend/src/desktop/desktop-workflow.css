@@ -183,6 +183,7 @@
 .desktop-scope code {
   color: var(--text);
 }
+.desktop-scope strong { display: block; color: var(--text); }
 
 .desktop-launch-details {
   padding: 10px;
@@ -205,7 +206,6 @@
   font-size: 11px;
 }
 
-.desktop-launch-details details,
 .desktop-run-meta {
   margin-top: 6px;
   color: var(--muted);
@@ -253,25 +253,7 @@
   border-top: 1px solid var(--border);
 }
 
-.desktop-node-editor-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.desktop-node-editor-heading h2 {
-  margin: 0;
-  white-space: nowrap;
-}
-
-.desktop-node-editor-heading code {
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-}
+.desktop-node-editor code { overflow-wrap: anywhere; }
 
 .desktop-node-editor .desktop-field textarea {
   min-height: 76px;
@@ -313,6 +295,12 @@
   font: 12px/1.55 Consolas, monospace;
   resize: vertical;
 }
+.desktop-completion { margin-top: 12px; }
+.desktop-completion h3 { margin: 0 0 6px; font-size: 13px; }
+.desktop-completion p, .desktop-completion ul { margin: 6px 0; color: var(--muted); line-height: 1.55; }
+.desktop-completion ul { padding-left: 18px; }
+.desktop-completion li+li { margin-top: 5px; }
+.desktop-completion pre { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--text); }
 
 .desktop-business-main {
   display: flex;
@@ -367,18 +355,22 @@
   font-size: 12px;
 }
 
-.desktop-presented,
 .desktop-unsaved {
   display: flex;
   align-items: center;
   gap: 5px;
   padding-right: 4px;
-  color: var(--success);
+  color: var(--warning);
   font-size: 12px;
 }
 
-.desktop-unsaved {
-  color: var(--warning);
+.desktop-plan-guide {
+  flex: none;
+  margin: 0;
+  padding: 9px 20px;
+  color: var(--muted);
+  background: var(--surface);
+  line-height: 1.55;
 }
 
 .desktop-business-main>.failure-panel {
@@ -640,6 +632,7 @@
   font-size: 11px;
   overflow-wrap: anywhere;
 }
+.desktop-action-feed li p { margin: 4px 0; color: var(--muted); font-size: 12px; }
 
 .desktop-text-button {
   flex-shrink: 0;

@@ -83,7 +83,7 @@ export function OperationModePicker(props:OperationEditorProps & {compact?:boole
         <option value="data.transform">按表格字段</option>
         <option value="json.select">按 JSON 路径</option>
       </select>
-      {!readOnly && (mismatch ? <small>当前来源和另一种方式不匹配。请先修改来源。</small>
+      {!readOnly && (mismatch ? <small>{table?'切换到按 JSON 路径提取时，需要兼容的 JSON 来源。':'切换到按表格字段提取时，需要兼容的表格来源。'}</small>
         : configured && <small>切换前请清空当前提取规则，或另加一个提取节点。</small>)}
     </label>;
   }

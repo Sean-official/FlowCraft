@@ -1,6 +1,8 @@
 .desktop-environment-dialog { width: min(34rem, calc(100vw - 2rem)); }
 .desktop-environment-dialog h2 { display: flex; align-items: center; gap: .45rem; }
 .desktop-environment-form { display: grid; gap: .85rem; }
+.desktop-environment-intro { margin: 0; color: var(--muted); line-height: 1.55; }
+.desktop-environment-form fieldset .desktop-environment-intro { margin-bottom: .65rem; }
 .desktop-environment-form > label:not(.authorization-option) { display: grid; gap: .3rem; }
 .desktop-environment-form :is(input:not([type=checkbox]), select) { width: 100%; min-width: 0; }
 .desktop-environment-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .65rem; }
@@ -8,5 +10,8 @@
 .desktop-environment-source { display: flex; align-items: flex-start; gap: .4rem; margin-bottom: .55rem; }
 .desktop-environment-source > :first-child { flex: 1; min-width: 0; }
 .desktop-environment-list { padding: 0; list-style: none; }
-.desktop-environment-list li { display: flex; justify-content: space-between; gap: .55rem; padding-block: .45rem; }
+.desktop-environment-list li { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .55rem; padding-block: .45rem; }
 .desktop-environment-list small { display: block; overflow-wrap: anywhere; }
+.desktop-revoke-confirmation { display: grid; gap: .5rem; flex-basis: 100%; }
+.desktop-revoke-confirmation p { margin: 0; }
+.desktop-revoke-confirmation > div { display: flex; flex-wrap: wrap; gap: .5rem; }

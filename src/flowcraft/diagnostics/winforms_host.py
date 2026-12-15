@@ -65,6 +65,7 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
     into the evidence file; no text enters the provider's public evidence.
     """
     import psutil, win32gui
+    from flowcraft.computer.private_desktop import NativeProcessHandle
     from flowcraft.computer.hosts.session_host import OwnedBackgroundWindow
 
     run_directory = safe(run_directory)
@@ -85,6 +86,7 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
     }
     durable_json(evidence_path, evidence)
     launcher = None
+    target_process = None
     ready = None
     binding = None
     closed = None
@@ -121,7 +123,7 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
             raise Conflict("Fixture window identity changed")
 
     def bind_ready():
-        nonlocal ready, binding
+        nonlocal ready, binding, target_process
         value = read_record(fixture / "ready.json")
         if value.get("desktop") != desktop:
             raise Conflict("Fixture announced another Desktop")
@@ -139,15 +141,12 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
             NativeWindow(binding).check(child)
             if win32gui.GetParent(child) != binding.hwnd:
                 raise Conflict("Fixture control parent changed")
+        # The launcher and its child can be different processes in a venv.
+        # A retained PID can still have a creation time after its process exits.
+        target_process = NativeProcessHandle.open(binding.pid, binding.created, observe_only=True)
         ready = value
-
-    def alive(pid, created):
-        try:
-            return psutil.Process(pid).create_time() == created
-        except psutil.NoSuchProcess:
-            return False
-        except psutil.AccessDenied:
-            return None
+        evidence.update(target_pid=binding.pid, target_created=binding.created)
+        durable_json(evidence_path, evidence)
 
     def close():
         nonlocal closed
@@ -166,18 +165,13 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
                     time.sleep(0.03)
                 if (fixture / "ready.json").exists():
                     bind_ready()
-            if binding is not None and alive(binding.pid, binding.created) is True:
+            if target_process is not None and target_process.poll() is None:
                 owner_check()
                 win32gui.PostMessage(binding.hwnd, 0x0010, 0, 0)
-            identities = [(launcher.pid, launcher.created)] if launcher else []
-            if binding is not None:
-                identities.append((binding.pid, binding.created))
-            until = time.monotonic() + 8
-            while any(alive(*item) is not False for item in identities) and time.monotonic() < until:
-                time.sleep(0.03)
-            evidence["processes_released"] = bool(
-                launcher and binding and all(alive(*item) is False for item in identities)
-            )
+            until = time.monotonic() + 12
+            for key, process in (("target_released", target_process), ("launcher_released", launcher)):
+                evidence[key] = bool(process and process.wait(max(0, until-time.monotonic())))
+            evidence["processes_released"] = evidence["target_released"] and evidence["launcher_released"]
             if evidence["processes_released"] and (fixture / "state.json").exists():
                 state = read_record(fixture / "state.json")
                 evidence["text_sha256"] = hashlib.sha256(state["text"].encode("utf-8")).hexdigest()
@@ -197,6 +191,8 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
             [sys.executable, "-X", "utf8", "-m", MODULE, "--directory", fixture, "--desktop", desktop],
             desktop,
         )
+        evidence.update(launcher_pid=launcher.pid, launcher_created=launcher.created)
+        durable_json(evidence_path, evidence)
         until = time.monotonic() + 12
         while not (fixture / "ready.json").exists():
             assert_private_desktop(desktop)
@@ -219,5 +215,9 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
         try:
             close()
         finally:
-            if launcher is not None:
-                launcher.close()
+            try:
+                if target_process is not None:
+                    target_process.close()
+            finally:
+                if launcher is not None:
+                    launcher.close()

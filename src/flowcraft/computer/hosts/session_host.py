@@ -9,6 +9,7 @@ from typing import Callable
 from flowcraft.execution.file_policy import Conflict, Denied
 from flowcraft.computer.window_messages import NativeWindow, WindowBinding
 from flowcraft.computer.accessible_menu import has_menu_role as _has_menu_role
+from flowcraft.computer.diagnostic_stages import failure_point
 from flowcraft.computer.session import ComputerSession
 from flowcraft.computer.thread_dispatch import ThreadBoundBackend
 from flowcraft.computer.native_driver import GenericNativeBackend, NativeContext, OwnedWindowTransition
@@ -230,7 +231,9 @@ class OwnedBackgroundWindow:
 
         factory = self.native_factory or NativeWindow
         main = factory(root, check=check_run)
+
         def active_binding():
+            main.check()
             return active_owned_binding(root, api, owned_roots=self.owned_roots,
                                         ignore_independent_windows=self.ignore_independent_windows,
                                         pixels_only=self.screenshot_access is not None)
@@ -238,13 +241,13 @@ class OwnedBackgroundWindow:
         active = active_binding()
 
         def check_scope():
-            check_run()
-            if active_binding() != active:
-                raise OwnedWindowTransition("The active owned window changed during this observation")
-            if active != root:
-                main.check()
+            with failure_point('window_selection'):
+                if active_binding() != active:
+                    raise OwnedWindowTransition("The active owned window changed during this operation")
 
-        native = main if active == root else factory(active, check=check_scope)
+        # Even input to the root must check the active scope before each
+        # message in a batch. Keep the owner-only check for readback/reselection.
+        native = factory(active, check=check_scope)
         scope = "owned-window-" + digest((active.desktop, active.pid, active.created, active.hwnd))[:16]
         return NativeContext(
             active, native, check_scope, scope, close=self.close, click_verifier=self.click_verifier,

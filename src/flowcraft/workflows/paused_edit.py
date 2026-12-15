@@ -15,12 +15,13 @@ from flowcraft.execution.file_policy import Conflict
 from flowcraft.records import json_digest
 from flowcraft.workflows import runner
 from flowcraft.workflows.canvas_layout import checked_layout
+from flowcraft.workflows.plan_diff import describe_changes
 from flowcraft.workflows.definition import REUSE_ARTIFACT, TOOLS, ValidatedWorkflow, validate_workflow
 from flowcraft.workflows.purpose.business_agents import agent_progress
 from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec, compile_purpose
 from flowcraft.workflows.purpose.execution_plan import (
     prepare_purpose, purpose_manifest, purpose_progress,
-    restore_computer_tasks, run_deliverables,
+    read_purpose_snapshot, restore_computer_tasks, run_deliverables,
 )
 from flowcraft.workflows.purpose.task_progress import freeze_requirements, task_progress
 from flowcraft.workflows.replanning import revisions
@@ -159,7 +160,9 @@ def _plan(run_dir, manifest, base, history, control, expected_checkpoint, workfl
         frozen['review_plan_changes'] = True
     # Keep previous table selections only where the entire dependency chain is unchanged.
     last = _last_edit(history)
-    previous_authoring = compile_purpose(last['edit']['workflow']).execution if last else base
+    previous_document = (last['edit']['workflow'] if last else
+                         read_purpose_snapshot(run_dir, manifest, base).model_dump(mode='json'))
+    previous_authoring = compile_purpose(previous_document).execution if last else base
     modified = _affected(previous_authoring, compiled.execution)
     routes = revisions.active_routes(history)
     carry = [step for step in routes if step not in modified]
@@ -167,6 +170,20 @@ def _plan(run_dir, manifest, base, history, control, expected_checkpoint, workfl
     validated = validate_workflow(candidate, policy, artifact_tasks=new_tasks,
                                   allow_content=True, runtime_revision=True)
     changed = _affected(current, candidate)
+    # A breakpoint follows an operation, not a row number. Parameter edits keep it.
+    # Reusing a step id for a different tool or a different card must not silently move it.
+    stops = control.breakpoint_report()
+    targets = [*stops['pause_before'], stops.get('paused_before')]
+    prior_nodes = {node.id: node.tool for node in current.nodes}
+    next_nodes = {node.id: node.tool for node in candidate.nodes}
+    old_trace = active['purpose_workflow']['trace']['steps']
+    new_trace = frozen['trace']['steps']
+    def origin(trace, key):
+        value = trace.get(key, {})
+        return value.get('node'), value.get('step')
+    invalidated_stops = [key for key in targets if key and (
+        key not in next_nodes or prior_nodes.get(key) != next_nodes[key]
+        or origin(old_trace, key) != origin(new_trace, key))]
     _check_capabilities(current, candidate, changed)
     if runner.uses_public_browser(candidate):
         runner._saved_browser_authorization(control, manifest, validated)
@@ -193,8 +210,10 @@ def _plan(run_dir, manifest, base, history, control, expected_checkpoint, workfl
                 carry=carry, schedule=list(validated.order),
                 retained_steps=[step for step in state['completed'] if step in kept],
                 invalidated_steps=[step for step in state['completed'] if step in changed],
+                invalidated_breakpoints=invalidated_stops,
+                affected_steps=[step for step in validated.order if step in changed],
                 pending_steps=pending)
-    return edit, validated
+    return edit, validated, previous_document
 
 
 def _append_intent(control, manifest, history, row):
@@ -252,9 +271,12 @@ def finish_pending_edit(run_dir, control):
         revisions.verify_checkpoint_progress(spec, current.values)
         checkpoint = current.config['configurable']['checkpoint_id']
         if control.manual_pause_checkpoint() != checkpoint:
-            control.rebind_manual_pause(old_id, checkpoint)
+            if removed := edit.get('invalidated_breakpoints'):
+                control.rebind_manual_pause(old_id, checkpoint, invalidated_breakpoints=removed)
+            else:
+                control.rebind_manual_pause(old_id, checkpoint)
     report = runner.snapshot_report(effective, current, ledger, 'ManualPause')
-    report.update(runtime=control.summary(), failure=None)
+    report.update(runtime=control.summary(), failure=None, **control.breakpoint_report())
     frozen = effective['purpose_workflow']
     report['purpose_progress'] = purpose_progress(frozen['trace'], report)
     report['business_agents'] = agent_progress(frozen, report, control=control)
@@ -290,12 +312,14 @@ def _paused_edit(run_dir, *, expected_version, expected_checkpoint, workflow, la
                     raise PausedEditConflict('不能重复使用其他修改的确认记录。')
                 return saved['receipt']
         history = revisions.load_history(control, manifest)
-        edit, validated = _plan(run_dir, manifest, base, history, control, expected_checkpoint, workflow,
-                                layout, computer_capabilities)
+        edit, validated, previous = _plan(run_dir, manifest, base, history, control, expected_checkpoint, workflow,
+                                          layout, computer_capabilities)
         digest = json_digest(edit)
         if request_id is None:
             return {'preview_digest': digest, 'purpose_trace': edit['purpose']['trace'],
-                    **{k: edit[k] for k in ('invalidated_steps', 'retained_steps', 'pending_steps')}}
+                    'changes': describe_changes(previous, edit['workflow']),
+                    **{k: edit[k] for k in ('invalidated_steps', 'retained_steps', 'pending_steps',
+                                             'affected_steps', 'invalidated_breakpoints')}}
         if digest != preview_digest:
             raise PausedEditConflict('计划与预览不一致，请重新检查影响范围。')
         reason = (f"保留 {len(edit['retained_steps'])} 步的结果，"

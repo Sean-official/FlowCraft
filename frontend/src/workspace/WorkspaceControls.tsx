@@ -10,9 +10,8 @@ export function workspaceParent(path:string) {
   return path.slice(0,Math.max(0,path.lastIndexOf('/')));
 }
 
-export function listWorkspace(path:string,filters:WorkspaceFilters,after:string,signal:AbortSignal,workflowsOnly=false) {
+export function listWorkspace(path:string,filters:WorkspaceFilters,after:string,signal:AbortSignal) {
   const params=new URLSearchParams({path,...filters,after});
-  if(workflowsOnly)params.set('workflows_only','true');
   return api<WorkspaceView>('workspace?'+params.toString(),undefined,signal);
 }
 

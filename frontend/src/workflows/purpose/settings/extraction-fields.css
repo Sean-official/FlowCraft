@@ -69,3 +69,42 @@
 .extraction-fields .extraction-field-warning {
   color: var(--warning);
 }
+
+.table-row-settings,
+.table-rule-editor,
+.table-rule-list {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.purpose-settings .table-rule-section > :is(button, div, ol, p, small) {
+  margin-top: 6px;
+}
+
+.table-rule-list {
+  padding-inline-start: 20px;
+}
+
+.table-rule-list > li > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.table-rule-list > li > div > span {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.purpose-settings .table-rule-convert {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.purpose-settings .table-rule-convert input {
+  width: auto;
+}

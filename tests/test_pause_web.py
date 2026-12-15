@@ -8,12 +8,28 @@ import uuid
 from fastapi.testclient import TestClient
 import pytest
 
-from flowcraft.web.server import create_app
+from flowcraft.web.server import create_app, history_review_kind
 from flowcraft.workflows import runner
 
 
 FILES = '/api/workspace/workflows'
 RUNS = '/api/runs'
+
+
+@pytest.mark.parametrize(('status', 'details', 'expected'), [
+    ('NEEDS_REVIEW', {'plan_decision': {'options': [{}, {}]}}, 'plan_choice'),
+    ('NEEDS_REVIEW', {'plan_decision': {'kind': 'browser_archive', 'options': [{}, {}]}}, 'plan_review'),
+    ('NEEDS_REVIEW', {'plan_decision': {'options': [{}]}}, 'plan_review'),
+    ('NEEDS_REVIEW', {}, 'result_review'),
+    ('PAUSED', {'error_type': 'ReplayBlocked'}, 'result_review'),
+    ('FAILED', {'failure': {'code': 'NEEDS_REVIEW'}}, 'result_review'),
+    ('INTERRUPTED', {'failure': None}, None),
+    ('RUNNING', {'plan_decision': {'options': [{}, {}]}}, None),
+    ('NEEDS_REVIEW', {'format_retired': True}, None),
+    ('PAUSED', {'paused_before': 'save'}, None),
+])
+def test_history_review_kind(status, details, expected):
+    assert history_review_kind({'status': status, **details}) == expected
 
 
 @contextmanager

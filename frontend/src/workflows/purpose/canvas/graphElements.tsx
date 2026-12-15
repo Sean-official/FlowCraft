@@ -5,9 +5,10 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangle, ArrowRight, ArrowRightToLine, Check, ChevronDown, ChevronUp, Circle, ClipboardList,
-  Clock, LoaderCircle, PackageCheck, Plus, Sparkles, Target,
+  Clock, GitBranch, LoaderCircle, PackageCheck, Pause, PencilLine, Plus, RotateCcw, Sparkles, Target,
 } from 'lucide-react';
 import {isCompletedNodeStatus} from '../../../runs/types';
+import {PAUSED_PLAN_MARKS} from '../../../runs/plan/pausedPlanScope';
 import {TOOL_ICONS} from '../../tools';
 import {operationCaption} from './OperationParameters';
 import type {OutputRef} from '../../types';
@@ -36,9 +37,11 @@ const executionStatusIcons: Record<string, typeof Circle> = {
   CONFLICT: AlertTriangle,
   MODEL_UNCONFIRMED: AlertTriangle,
   NEEDS_REVIEW: ClipboardList,
+  PAUSED: Pause,
   UNKNOWN: AlertTriangle,
   WAITING_APPROVAL: Clock,
 };
+const pausedMarkIcons = {changed:PencilLine,recalculate:RotateCcw,retained:Check,pending:Clock,affected:GitBranch};
 
 function TaskStatus({state}: {state: string}) {
   const Icon = isCompletedNodeStatus(state) ? Check : state === 'RUNNING' ? LoaderCircle : executionStatusIcons[state] || Circle;
@@ -67,7 +70,8 @@ function PortRow({port, id, title, direction, removable}: {
       position={input ? Position.Left : Position.Right} isConnectable={!readOnly} isConnectableStart={!input && !readOnly}
       isConnectableEnd={input && !readOnly} className={`purpose-data-handle${ready ? ' compatible' : ''}`} />
     <button className="purpose-port-button nodrag nopan nokey" type="button" aria-label={label} aria-pressed={input ? undefined : active}
-      title={`${port.label} · ${port.kind ? PURPOSE_PORT_LABELS[port.kind] : '端口已移除'}`} disabled={readOnly || (input && !ready)}
+      title={port.missing ? '请选择可用的材料或结果' : `${port.label} · ${port.kind ? PURPOSE_PORT_LABELS[port.kind] : ''}`}
+      disabled={readOnly || (input && !ready)}
       onClick={event => {event.stopPropagation(); if (input) actions.finish(target); else actions.arm(source);}}>
       {port.label}
     </button>
@@ -102,7 +106,7 @@ export function StepControls({id, title, steps, expanded, onToggle, fixed = fals
 }
 
 function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
-  const {spec, details, diff, inputs, outputs, state, problem, parent} = data;
+  const {spec, details, diff, inputs, outputs, state, pausedMarks, problem, parent} = data;
   const actions = useContext(GraphActions)!;
   const recalculate = useUpdateNodeInternals();
   const signature = [...inputs.map(port => inputHandleId(port.name)), ...outputs.map(port => outputHandleId(port.name))].join(',');
@@ -118,7 +122,8 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
   const input = spec.kind === 'purpose' ? spec.purpose : spec.kind === 'content' ? spec.instruction :
     spec.kind === 'computer' ? [data.application, spec.task].filter(Boolean).join(' · ') : operationCaption(spec);
   return <article data-testid={`task-${spec.id}`} data-purpose-graph-node={spec.id} data-purpose-parent={parent}
-    data-execution-state={state} className={
+    data-operation={'tool' in spec ? spec.tool : spec.kind}
+    data-execution-state={state} data-paused-plan={pausedMarks&&[...pausedMarks].join(' ')} className={
       `purpose-card${selected ? ' selected' : ''}${details?.expanded ? ' expanded' : ''}${diff ? ` preview-${diff}` : ''}${canSetOrder ? ' order-target' : ''}${problem ? ' has-problem' : ''}`
     }>
     <div className="purpose-card-header">
@@ -129,10 +134,10 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
       <div className="purpose-card-title"><Icon size={16} aria-hidden="true" /><strong>{title}</strong></div>
       {problem && <AlertTriangle size={15} className="purpose-problem-icon" role="img" aria-label="此节点有待修正的问题" />}
       {!readOnly && <button className="purpose-icon-button purpose-arm-order nodrag nopan nokey" type="button"
-        aria-label={`指定在 ${title} 之后运行`} title="从灰色端口拖动，或选择后再指定后续节点" aria-pressed={orderArmed}
+        aria-label={`指定在 ${title} 之后运行`} title="点击后选择接下来要运行的步骤" aria-pressed={orderArmed}
         onClick={event => {event.stopPropagation(); actions.arm(orderSource);}}><ArrowRight size={15} /></button>}
       {canSetOrder && actions.armed && <button className="purpose-icon-button purpose-order-finish nodrag nopan nokey" type="button"
-        aria-label={`指定先运行上游，再运行 ${title}`} onClick={event => {event.stopPropagation(); actions.finish(orderTarget);}}>
+        aria-label={`接下来运行 ${title}`} onClick={event => {event.stopPropagation(); actions.finish(orderTarget);}}>
         <ArrowRightToLine size={15} />
       </button>}
     </div>
@@ -145,6 +150,12 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
     <div className="purpose-card-footer">
       {details && <StepControls id={spec.id} title={title} steps={details.steps} expanded={details.expanded} onToggle={details.toggle} />}
       {state && <TaskStatus state={state} />}
+      {pausedMarks && [...pausedMarks].map(mark=>{
+        const MarkIcon=pausedMarkIcons[mark];
+        return <span key={mark} className="paused-plan-mark" data-plan-mark={mark}>
+          <MarkIcon size={12} aria-hidden="true"/>{PAUSED_PLAN_MARKS[mark]}
+        </span>;
+      })}
       {details?.review?<button type="button" className="purpose-text-button purpose-review-link nodrag nopan nokey"
         onClick={event=>{event.stopPropagation();details.review?.();}}>步骤需核对</button>:details?.summary&&<span>{details.summary}</span>}
       {details?.busy && <LoaderCircle size={13} className="spin" aria-label={details.busy} />}
@@ -161,12 +172,12 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
 function GraphEdge({id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data, style}: EdgeProps<CanvasEdge>) {
   const actions = useContext(GraphActions)!;
   const [path, labelX, labelY] = getSmoothStepPath({sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,
-    offset: data?.type === 'order' ? 27 : 16});
+    borderRadius: 12, offset: data?.type === 'order' ? 27 : 16});
   return <>
     <BaseEdge id={id} path={path} markerEnd={markerEnd} style={style} />
     {(data?.problem || ((data?.type === 'order' && !data.diff && !data.group) && actions.onInsert)) && <EdgeLabelRenderer>
       <div className="purpose-edge-label nodrag nopan" style={{left: labelX, top: labelY}}>
-        {data?.problem && <span className="purpose-edge-problem" title={data.problem}>输出不匹配</span>}
+        {data?.problem && <span className="purpose-edge-problem" title={data.problem}>材料来源需检查</span>}
         {data?.type === 'order' && !data.diff && !data.group && actions.onInsert && <button type="button" className="purpose-icon-button"
           aria-label={`在「${actions.label(source)}」和「${actions.label(target)}」之间插入节点`} onClick={() => actions.onInsert?.(source, target)}><Plus size={13} /></button>}
       </div>

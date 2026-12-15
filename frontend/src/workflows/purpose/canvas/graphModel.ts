@@ -1,6 +1,7 @@
 import type {ReactNode} from 'react';
 import type {Edge, Node} from '@xyflow/react';
 import {STATUS} from '../../../runs/types';
+import type {PausedPlanMark, PausedPlanMarks} from '../../../runs/plan/pausedPlanScope';
 import type {CanvasLayout, OutputRef, SubflowLayout} from '../../types';
 import type {PurposeBinding, PurposeGraph, PurposeGraphNode, PurposePortKind, PurposePortOptions, PurposeSubflow} from '../types';
 
@@ -25,6 +26,7 @@ export type CanvasNode = Node<{
   inputs: Port[];
   outputs: Port[];
   state?: string;
+  pausedMarks?: ReadonlySet<PausedPlanMark>;
   diff?: PreviewChange;
   details?: CardDetails;
   problem?: boolean;
@@ -40,6 +42,7 @@ export type InlinePurposeGroup = {
   baseline?: PurposeGraph;
   selected?: string;
   statuses?: Record<string,string>;
+  pausedMarks?: PausedPlanMarks;
   problemNode?: string;
   controls?: (layout:SubflowLayout) => ReactNode;
   readOnly: boolean;
@@ -73,6 +76,7 @@ export type GraphViewProps = {
   selected?: string | null;
   readOnly: boolean;
   statuses?: Record<string, string>;
+  pausedMarks?: PausedPlanMarks;
   portOptions?: PurposePortOptions;
   details?: Record<string, CardDetails>;
   groups?: Record<string, InlinePurposeGroup>;
@@ -86,5 +90,5 @@ export type GraphViewProps = {
   onSubflowLayoutChange?: (parent:string, layout:SubflowLayout)=>void;
   onViewportChange?: (viewport: NonNullable<CanvasLayout['viewport']>) => void;
   problemNode?: string;
-  focus?: {nodeId?: string; stepId?: string; openSteps?:boolean} | null;
+  focus?: {nodeId?: string; stepId?: string; openSteps?:boolean; keyboard?:boolean} | null;
 };

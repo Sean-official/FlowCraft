@@ -48,9 +48,12 @@ test('read, select fields and export preserve connections across formats, reload
   expect(JSON.parse(word.nodes[1].inputs.rules)).toEqual({select:['客户','金额']});
   await expect(writer).toBeInViewport({ratio:.95});
   const validation=page.waitForResponse(res=>res.url().endsWith('/api/validate'));
-  await page.getByRole('button',{name:'校验',exact:true}).click();
+  await page.getByRole('button',{name:'查看计划',exact:true}).click();
   const result=await validation;
   expect(result.ok(),await result.text()).toBe(true);
+  const checked=page.getByRole('dialog',{name:'确认执行计划'});
+  await expect(checked).toContainText('校验通过');
+  await checked.getByRole('button',{name:'取消',exact:true}).click();
   await page.screenshot({path:join(evidence,'word-plan.png')});
   await writer.locator('.purpose-card-title').click();
   await expect(page.getByRole('tabpanel',{name:'节点配置'})).toBeVisible();

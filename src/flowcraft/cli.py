@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from flowcraft.models.gateway import OpenAIGateway, ModelError, ModelSettings
+from flowcraft.models.deepseek import load_planner_gateway
 
 
 def _registered_projects(workspaces, config_path):
@@ -55,7 +56,7 @@ def main(argv=None):
     for name in ('computer-use-status','computer-use-cancel'):
         command=commands.add_parser(name,help='Inspect or cancel an owned generic computer-use run')
         command.add_argument('run_id')
-    model = commands.add_parser('model-probe', help='One small live request to the configured OpenAI account')
+    model = commands.add_parser('model-probe', help='One small live request to the provider for this role')
     model.add_argument('--vision', action='store_true', help='Send a synthetic red square, not a desktop screenshot')
     model.add_argument('--role', choices=('default','planner','computer'), default='default',
                        help='Probe the model configured for this role; makes one request')
@@ -67,6 +68,8 @@ def main(argv=None):
         if command=='workflow-run':
             workflow.add_argument('--max-seconds',type=int,default=600)
             workflow.add_argument('--max-actions',type=int,default=64)
+            workflow.add_argument('--pause-before', action='append', default=[], metavar='STEP',
+                                  help='Pause once before a step in the validated schedule. Repeat for more steps.')
             workflow.add_argument('--max-model-calls',type=int)
             workflow.add_argument('--max-tokens',type=int)
             workflow.add_argument('--allow-public-web', action='store_true',
@@ -151,11 +154,14 @@ def main(argv=None):
                     'progress':read_record(directory/'progress.json') if (directory/'progress.json').exists() else None}
         elif args.command == 'doctor':
             settings = ModelSettings.load(root)
+            planner = load_planner_gateway(root)
             result = {
                 'provider': 'openai',
+                'planner_provider': getattr(planner, 'provider', 'openai'),
+                'planner_configured': bool(planner.settings.api_key),
                 'model': settings.model,
-                'models': {role: ModelSettings.load(root, role=role).model
-                           for role in ('planner', 'content', 'computer')},
+                'models': {'planner': planner.settings.model,
+                           **{role: ModelSettings.load(root, role=role).model for role in ('content', 'computer')}},
                 'api_key_configured': bool(settings.api_key),
                 'frontend_built': (root / 'frontend/dist/index.html').is_file(),
             }
@@ -217,6 +223,7 @@ def main(argv=None):
                     max_model_calls=defaults.max_model_calls if args.max_model_calls is None else args.max_model_calls,
                     max_tokens=defaults.max_tokens if args.max_tokens is None else args.max_tokens))
                 report, run_dir = run_workflow(spec, args.workspace, root / '.runtime/workflows',options=options,
+                                               pause_before=tuple(args.pause_before),
                                                browser_authorized=args.allow_public_web,
                                                computer_authorized=args.allow_computer,
                                                computer_capabilities=capabilities,
@@ -254,7 +261,11 @@ def main(argv=None):
             from flowcraft.workflows.runner import workflow_status
             result = workflow_status(args.run_dir)
         else:
-            settings = ModelSettings.load(root, role=args.role)
+            probe = (load_planner_gateway(root) if args.role == 'planner'
+                     else OpenAIGateway(ModelSettings.load(root, role=args.role)))
+            provider = getattr(probe, 'provider', 'openai')
+            if args.vision and provider == 'deepseek':
+                raise ValueError('DeepSeek 在此处仅用于文本规划，不能用于视觉测试。')
             image = None
             if args.vision:
                 from PIL import Image
@@ -263,11 +274,11 @@ def main(argv=None):
                 image = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
             prompt = ('Identify the image color. Return JSON with one key "color" and a lowercase English color name.' if image
                       else 'Return exactly this JSON object: {"ok":true}')
-            answer, metrics = OpenAIGateway(settings).complete_json(prompt, image)
+            answer, metrics = probe.complete_json(prompt, **({'image_data_url':image} if image else {}))
             passed = answer.get('color') == 'red' if image else answer.get('ok') is True
             result = {'passed': passed, 'metrics': metrics}
             suffix = '' if args.role == 'default' else '-' + args.role
-            output = root / '.runtime' / ('openai' + suffix + ('-vision-probe.json' if image else '-probe.json'))
+            output = root / '.runtime' / (provider + suffix + ('-vision-probe.json' if image else '-probe.json'))
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(result, indent=2), encoding='utf-8')
             print(json.dumps(result, ensure_ascii=False, indent=2))

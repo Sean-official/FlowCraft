@@ -1,0 +1,78 @@
+.paused-plan-edit { flex: none; }
+
+.paused-plan-suggestion {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+}
+.paused-plan-suggestion label { font-size: 12px; color: var(--text); font-weight: 600; }
+.paused-plan-suggestion-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.paused-plan-suggestion label.paused-plan-suggestion-mode { display: flex; align-items: center; color: var(--muted); font-weight: 400; }
+.paused-plan-suggestion-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
+.paused-plan-suggestion-controls textarea {
+  flex: 1 1 250px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 44px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--surface);
+  color: var(--text);
+}
+.paused-plan-edit .paused-plan-suggestion-note { margin-top: 9px; }
+
+.paused-plan-edit .paused-plan-impact { max-height: none; overflow: visible; }
+.paused-plan-impact-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.paused-plan-impact-heading h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.paused-plan-impact-heading .button { margin-left: auto; padding: 3px 8px; min-height: 26px; font-size: 12px; }
+.paused-plan-edit .paused-plan-impact-heading p { margin: 0; }
+.paused-plan-impact-scroll {
+  margin-top: 7px;
+  max-height: min(29vh, 235px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px;
+  scrollbar-gutter: stable;
+}
+.paused-plan-impact-scroll:focus-visible, .paused-plan-impact-heading h3:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.paused-plan-diff { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 9px; font-size: 12px; }
+.paused-plan-diff caption { text-align: left; margin-bottom: 5px; font-weight: 600; }
+.paused-plan-diff :is(th,td) { text-align: left; vertical-align: top; overflow-wrap: anywhere; padding: 5px 6px; border-bottom: 1px solid var(--border); }
+.paused-plan-diff thead { background: var(--canvas); }
+.paused-plan-diff th[scope=row] { font-weight: 600; }
+.paused-plan-diff th[scope=row] small { display: block; font-weight: 400; color: var(--muted); margin-top: 2px; }
+.paused-plan-diff td { white-space: pre-wrap; }
+.paused-plan-impact .paused-plan-impact-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr)); }
+.paused-plan-impact .paused-plan-impact-groups li + li { margin-top: 4px; }
+.paused-plan-impact .impact-locate {
+  border:0; background:transparent; color:var(--primary); text-align:left; font:inherit;
+  padding:2px 0; overflow-wrap:anywhere; text-decoration:underline; text-underline-offset:3px;
+}
+.impact-locate:focus-visible, .stop-presets .button:focus-visible {
+  outline:2px solid var(--primary); outline-offset:2px; border-radius:3px;
+}
+@media (max-height:760px) {
+  .paused-plan-edit .paused-plan-impact-scroll { max-height:24vh; }
+  .paused-plan-edit .paused-plan-diff :is(th,td) { padding:3px 6px; }
+}
+.paused-plan-impact-groups section[data-plan-mark] { border-top: 3px solid var(--plan-mark, var(--border)); }
+.paused-invalidated-stops { margin-top: 8px; padding: 6px 8px; color: #733507; background: #fff4e6; border-radius: 6px; }
+
+.paused-plan-mark { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border-radius: 5px;
+  font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--plan-mark); background: var(--plan-mark-bg); }
+.paused-plan-impact-groups li .paused-plan-mark { margin-inline-start: 4px; }
+[data-plan-mark=changed] { --plan-mark: #61419a; --plan-mark-bg: #eee6f9; }
+[data-plan-mark=recalculate] { --plan-mark: #8c460a; --plan-mark-bg: #fff0d6; }
+[data-plan-mark=retained] { --plan-mark: #12613c; --plan-mark-bg: #e0f1e7; }
+[data-plan-mark=pending] { --plan-mark: #415577; --plan-mark-bg: #e9eff7; }
+[data-plan-mark=affected] { --plan-mark: #305fa4; --plan-mark-bg: #e4eefb; }
+.purpose-card[data-paused-plan~='changed']:not(.selected):not(.has-problem) { border-color: #906cb9; }
+.purpose-card[data-paused-plan~='recalculate']:not([data-paused-plan~='changed']):not(.selected):not(.has-problem) { border-color: #b77936; }

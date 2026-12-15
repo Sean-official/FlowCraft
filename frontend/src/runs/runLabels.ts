@@ -1,10 +1,11 @@
-import {workflowNodeTitle} from '../workflows/legacy/types';
+import {isGoalNode,workflowNodeTitle} from '../workflows/legacy/types';
 import {EXTRACTION_LABEL, purposeNodeLabel, purposeNodeTitle} from '../workflows/purpose/nodeLabels';
 import {purposeOutputs} from '../workflows/purpose/operationCatalog';
 import type {PurposeGraph, PurposeTrace} from '../workflows/purpose/types';
 import {TOOLS,type ToolName} from '../workflows/tools';
 import type {OutputRef} from '../workflows/types';
-import type {Run,RunSummary} from './types';
+import {displayRunStatus} from './failures';
+import {STATUS,type PendingApproval,type Run,type RunReviewKind,type RunSummary} from './types';
 
 const OTHER_TOOL_LABELS:Record<string,string>={'ai.process_content':'AI 内容处理','text.search':'查找正文',
   'artifact.read_slice':'读取材料片段','browser.archive':'使用备用归档'};
@@ -47,6 +48,29 @@ export function resolveRunStep(run:Run,id?:string) {
   return index>=0?{id,label:`第 ${index+1} 步`}:null;
 }
 
+export function approvalKind(action:PendingApproval) {
+  if(action.capability==='calendar.submit')return 'calendar';
+  return action.capability==='file.move'&&action.action_id.includes('/move/')?'move':'overwrite';
+}
+
+export function approvalStep(run:Run,action:PendingApproval) {
+  const waiting=Object.keys(run.nodes).find(id=>run.nodes[id]==='WAITING_APPROVAL');
+  return resolveRunStep(run,waiting??run.next_nodes?.[0]??action.action_id.split('/move/')[0]);
+}
+
+const statusActions:Record<string,string>={PAUSING:'查看当前步骤',PAUSED:'查看下一步',WAITING_APPROVAL:'查看待审批操作',
+  INTERRUPTED:'查看恢复选项',NEEDS_REVIEW:'查看调整',UNKNOWN:'查看核对说明',MODEL_UNCONFIRMED:'查看运行结果',MODEL_FAILED:'查看运行结果'};
+
+export function runStatusAction(status:string,review?:RunReviewKind) {
+  return review==='plan_choice'?'选择数据':statusActions[status];
+}
+
+export function runHistoryStatus(run:RunSummary) {
+  const status=displayRunStatus(run.status,run.model_failure_kind,run.review_kind);
+  const label=STATUS[status]||'状态未记录';
+  return run.review_kind && status==='NEEDS_REVIEW' ? `${label} · ${runStatusAction(status,run.review_kind)}` : label;
+}
+
 const runTime=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 const runDay=new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium'});
 
@@ -69,7 +93,8 @@ export function runWorkflowName(run:Pick<RunSummary,'workflow_name'|'workflow_fi
 export function runHistoryLabels(history:RunSummary[],includeDate=true) {
   const entries=history.map(run=>{
     const timestamp=runDateTime(run.started_utc,includeDate);
-    return {id:run.run_id,label:timestamp?`${timestamp} · ${runWorkflowName(run)}`:runWorkflowName(run)};
+    const name=runWorkflowName(run);
+    return {id:run.run_id,label:timestamp?`${name} · ${timestamp}`:name};
   });
   const totals=new Map<string,number>();
   for(const {label} of entries)totals.set(label,(totals.get(label)??0)+1);
@@ -95,7 +120,27 @@ export function artifactFilename(path:string) {
 }
 
 export function isManagedArtifactPath(path:string) {
-  return path.split(/[\\/]/).includes('.flowcraft-artifacts');
+  return path.toLowerCase().split(/[\\/]/).includes('.flowcraft-artifacts');
+}
+
+/** Only shorten paths for display. The original route is still used for downloads and verification. */
+export function resultLocation(path:string,workspace?:string) {
+  const value=path.replaceAll('\\','/');
+  const root=workspace?.replaceAll('\\','/').replace(/\/+$/,'');
+  const windows=/^(?:[a-z]:\/|\/\/)/i.test(value);
+  if(!windows&&!value.startsWith('/'))return value;
+  if(root){
+    const prefix=root+'/';
+    const inside=windows?value.toLowerCase().startsWith(prefix.toLowerCase()):value.startsWith(prefix);
+    if(inside)return value.slice(prefix.length);
+  }
+  return isManagedArtifactPath(path)?path:artifactFilename(path);
+}
+
+export function runWriteTarget(run:Run,id?:string) {
+  const node=id&&run.workflow?.nodes.find(node=>node.id===id);
+  const target=node&&!isGoalNode(node)?node.inputs.target:undefined;
+  return typeof target==='string'&&target&&!isManagedArtifactPath(target)?target:undefined;
 }
 
 export function artifactDownloadName(filename:string,label:string) {

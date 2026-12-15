@@ -8,6 +8,7 @@ import {
   parseJsonPath, parseTableProjection, validProjectionColumn, type TableColumnSource,
 } from '../extractionRules';
 import type {PurposeValue} from '../types';
+import {TableRowSettings} from './TableRowSettings';
 import './extraction-fields.css';
 
 type ExtractionProps = {
@@ -129,7 +130,7 @@ function TableProjectionEditor({projection, source, mapped, readOnly, onChange, 
   const ratios = derivedNames(projection.rules.ratios);
   const grouped = grouping !== null && typeof grouping === 'object' && !Array.isArray(grouping) ?
     grouping as Record<string, unknown> : undefined;
-  const canRead = !!source && mapped === undefined && grouping == null;
+  const canRead = !!source && mapped === undefined;
   const {lookup,readFields} = useTableColumns(canRead && !readOnly ? source : undefined);
   const reported = lookup.state === 'ready' ? lookup.columns : undefined;
   const known = grouped ? [...fieldNames(grouped.by), ...derivedNames(grouped.measures)] : mapped ?? reported;
@@ -194,6 +195,8 @@ function TableProjectionEditor({projection, source, mapped, readOnly, onChange, 
       </div>}
       {issue && <p className="extraction-field-warning" role="alert">{issue}</p>}
     </>}
+    {!compact && <TableRowSettings {...{projection, readOnly, onChange}}
+      sourceColumns={mapped ?? reported ?? []} resultColumns={candidates}/>}
   </>;
 }
 
@@ -210,10 +213,10 @@ export function TableExtractionFields({value, source, recordMapping, readOnly, p
   const context = JSON.stringify([projectIdFromLocation(), source, recordMapping, projection?.rules.group != null, !!readOnly]);
   if (compact) return projection && <TableProjectionEditor key={context} {...{projection, source, mapped, readOnly, onChange, compact}}/>;
   return <fieldset className="extraction-fields" data-purpose-config="extraction-fields" tabIndex={-1} {...invalidSection(message, id)}>
-    <legend>保留字段</legend>
+    <legend>表格处理</legend>
     <ValidationFieldMessage id={id} message={message}/>
     {!!projection?.unknownRules.length &&
-      <small className="extraction-field-warning">高级规则中有待核对的配置（{projection.unknownRules.join('、')}）。</small>}
+      <small className="extraction-field-warning">还有 {projection.unknownRules.length} 项规则需要在「高级 JSON 设置」中核对。</small>}
     {projection && <TableProjectionEditor key={context} {...{projection, source, mapped, readOnly, onChange}}/>}
     <AdvancedExtraction {...{value, readOnly, problem, onChange}} label="数据规则（JSON）"
       placeholder='{"select":["客户","金额"]}' maximum={maxRulesLength} inspect={!projection}/>

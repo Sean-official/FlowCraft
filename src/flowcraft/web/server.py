@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from flowcraft.execution.file_policy import Conflict, Denied, FilePolicy, ReplayBlocked, Unsupported
 from flowcraft.artifacts.store import describe_file
 from flowcraft.models.gateway import ModelError, ModelSettings, OpenAIGateway
+from flowcraft.models.deepseek import load_planner_gateway
 from flowcraft.models.metering import append_model_call, append_planning_outcome
 from flowcraft.browser.url_policy import PUBLIC_SITE_POLICY_VERSION
 from flowcraft.workflows.purpose.catalog import PlanningCatalog
@@ -75,7 +76,7 @@ from flowcraft.computer.protocol import CLOSED_WINDOW_STOPS
 from flowcraft.execution.failures import failure_for,http_failure,tagged
 from flowcraft.web.api_models import (
     ApprovalRequest, BackgroundApprovalRequest, CancelRequest, PauseRequest, PausedEditPreviewRequest, PausedEditRequest,
-    ProjectCreateRequest, PurposeAuthoringRequest, PurposeAuthoringResult, PurposeRouteAlternative,
+    PausedSuggestionRequest, ProjectCreateRequest, PurposeAuthoringRequest, PurposeAuthoringResult, PurposeRouteAlternative,
     ResumeRequest, RunRequest, SavedAuthoringRequest, WorkflowSelection,
 )
 from flowcraft.web.purpose_validation import project_purpose_failure
@@ -106,6 +107,22 @@ def saved_execution_routes(run_dir, node_ids):
             if event.get('reason') in reasons:route['reason']=event['reason']
             routes.append(route)
     return routes
+
+
+def history_review_kind(job: dict) -> str | None:
+    """Give the history list the next action, without copying options or evidence."""
+    status = job.get('status')
+    if job.get('format_retired') or status not in {'NEEDS_REVIEW', 'FAILED', 'INTERRUPTED', 'PAUSED'}:
+        return None
+    decision = job.get('plan_decision')
+    if decision:
+        if decision.get('kind') != 'browser_archive' and len(decision.get('options') or []) > 1:
+            return 'plan_choice'
+        return 'plan_review'
+    if (status == 'NEEDS_REVIEW' or job.get('error_type') == 'ReplayBlocked'
+            or (job.get('failure') or {}).get('code') == 'NEEDS_REVIEW'):
+        return 'result_review'
+    return None
 
 
 def local_access_error(request: Request, port: int) -> str | None:
@@ -141,8 +158,10 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
         return {**desktop_environments.capabilities(), **startup_capabilities}
     goal_environments = (public_browser, *goal_environments)
     settings = ModelSettings.load(root)
-    planner_settings = ModelSettings.load(root, role='planner')
-    authoring_gateway = gateway or OpenAIGateway(replace(planner_settings, timeout_s=60))
+    # Keep planning separate from execution, desktop vision and content grants.
+    authoring_gateway = gateway or load_planner_gateway(root, timeout_s=60)
+    planner_configured = gateway is not None or bool(authoring_gateway.settings.api_key)
+    planner_provider = getattr(authoring_gateway, 'provider', 'openai')
     execution_gateway = gateway or OpenAIGateway(replace(settings, timeout_s=60))
     content_gateway = content_gateway or OpenAIGateway(ModelSettings.load(root, role='content'))
     browser_collection = browser_collection or BrowserCollection(OpenAIGateway(ModelSettings.load(root, role='computer')))
@@ -182,7 +201,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='flowcraft-workflow')
     from flowcraft.desktop.service import DesktopWorkflowService
     desktop_service = desktop_service or DesktopWorkflowService(root, policy.root,
-        desktop_gateway or OpenAIGateway(replace(planner_settings, timeout_s=60)), pool.submit,
+        desktop_gateway or OpenAIGateway(replace(ModelSettings.load(root, role='planner'), timeout_s=60)), pool.submit,
         require_application=purpose_mode)
     jobs = {}
     runs_root = root / '.runtime/workflows'
@@ -253,7 +272,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
         if request.method not in {'GET', 'HEAD'} and request.headers.get('x-flowcraft-local') != '1':
             return problem_response(403,'缺少本地操作标记')
         if request.method == 'POST' and (path.endswith(('/approval', '/resume', '/cancel', '/pause',
-                                                       '/paused-edit', '/paused-edit/preview'))
+                                                       '/paused-edit', '/paused-edit/preview', '/paused-edit/suggest'))
                                        or path in {'/api/authoring/suggest', '/api/authoring/purposes', '/api/validate',
                                                    '/api/runs', '/api/workspace/table-columns'}
                                        or (project_creator is not None and path == '/api/projects/create')):
@@ -378,6 +397,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 'workspace_entry_actions':True,
                 'session_token': session_token,
                 'model_configured': bool(settings.api_key) or gateway is not None,
+                'planner_configured': planner_configured, 'planner_provider': planner_provider,
                 'tools': tools}
 
     @app.get('/api/system-apps')
@@ -828,6 +848,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 job['events'].append({'kind': kind, **details})
                 if kind == 'run_resumed' and job['status'] == 'QUEUED':
                     job['status'] = 'RUNNING'
+                    job.pop('paused_before', None)
+                    job.pop('edit_waits_for_review', None)
                 if kind == 'plan_revised':
                     revision = details['revision']
                     job['schedule'] = details['schedule']
@@ -889,6 +911,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                     # Read the durable state on the next request, including any cancellation that raced with this pause.
                     jobs.pop(run_id, None)
                     return
+                jobs[run_id].pop('edit_waits_for_review', None)
                 current_action=jobs[run_id].get('current_action')
                 if 'plan_decision' not in report:
                     jobs[run_id].pop('plan_decision', None)
@@ -937,6 +960,10 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             validated, compiled = checked(authored, capabilities)
             if body.review_plan_changes and not compiled:
                 raise HTTPException(422, '只有当前工作流格式支持计划变更确认')
+            if body.pause_before and (not compiled or authored.schema_version != 5
+                                      or len(set(body.pause_before)) != len(body.pause_before)
+                                      or not set(body.pause_before).issubset(validated.order)):
+                raise HTTPException(422, '暂停位置已改变，请重新查看计划并选择有效步骤。')
             if active_run(str(selected.reference.workflow_id)):
                 raise workflow_locked()
             ensure_idle()
@@ -1012,6 +1039,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             try:
                 prepare_workflow(authored if compiled else validated.spec, policy.root, runs_root, run_id=run_id, options=options,
                                  review_plan_changes=body.review_plan_changes,
+                                 pause_before=body.pause_before,
                                  exact_browser_host=body.browser_site_policy is None,
                                  editor_snapshot=snapshot, artifact_tasks=artifact_tasks,
                                  goal_authorization=authorization, browser_authorized=body.browser_authorized,
@@ -1217,6 +1245,104 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             except WorkflowInvalid as error:
                 raise problem(422, error, workflow=body.workflow) from None
 
+    @app.post('/api/runs/{run_id}/paused-edit/suggest')
+    def suggest_paused_workflow(run_id: uuid.UUID, body: PausedSuggestionRequest):
+        """Propose a scoped edit. Only the existing preview/commit path may adopt it."""
+        from flowcraft.workflows.paused_edit import PausedEditConflict, preview_paused_edit
+        from flowcraft.workflows.purpose.paused_planning import (
+            SuggestionUnavailable, selected_operation, suggest_local_change, offline_change,
+        )
+
+        run_id, request_id = str(run_id), str(body.request_id)
+        directory = runs_root / run_id
+        instruction = body.instruction.strip()
+        if not instruction or not purpose_mode:
+            raise HTTPException(422, '请先选中节点并说明要修改什么。')
+
+        def require_pause():
+            job = get_job(run_id)
+            require_current_run(job)
+            if (job['status'] != 'PAUSED' or job['version'] != body.version
+                    or job.get('checkpoint_id') != body.checkpoint_id):
+                raise PausedEditConflict('运行已经改变，请回到最新的暂停位置再修改。')
+
+        def record(receipt):
+            append_model_call(planning_metrics_path, request_id, receipt)
+
+        if not planning_lock.acquire(blocking=False):
+            raise HTTPException(409, '已有规划请求正在处理')
+        outcome = None
+        try:
+            with workspace_write_lock():
+                require_pause()
+                node = selected_operation(body.workflow, body.node_id)
+                inputs = paused_edit_inputs(body)
+                # Validate the draft, including any earlier manual edits, before a model call.
+                baseline = preview_paused_edit(directory, **inputs)
+                if body.local_only:
+                    candidate = offline_change(body.workflow, node, instruction)
+                    preview = preview_paused_edit(directory, **{**inputs, 'workflow': candidate})
+                    return {'workflow': candidate.model_dump(mode='json'),
+                            'layout': checked_layout(body.layout, candidate).model_dump(mode='json'),
+                            'preview': preview, 'previous_changes': baseline['changes']}
+                if not planner_configured:
+                    raise problem(422, ModelError('Planner is not configured'))
+                capabilities = inputs['computer_capabilities']
+                grouped = isinstance(node, PurposeNodeSpec)
+                available = current_operations(capabilities) if grouped else None
+                catalog = planning_catalog(capabilities) if grouped else None
+                # Reserve the attempt before dispatch. Only the digest is persisted.
+                _, fresh = requests.bind('paused-suggestion', request_id, {
+                    'run_id': run_id, 'draft': baseline['preview_digest'],
+                    'node': body.node_id, 'instruction': instruction,
+                }, run_id)
+                if not fresh:
+                    raise PausedEditConflict('此建议请求已提交，未重复调用模型。请核对当前草稿。')
+            # Do not hold a workspace, run or executor lock while awaiting the planner.
+            outcome = 'model_request_failed'
+            candidate = suggest_local_change(
+                authoring_gateway, body.workflow, node, instruction=instruction,
+                available=available, capabilities=capabilities, catalog=catalog, record=record)
+            outcome = 'validation_failed'
+            with workspace_write_lock():
+                require_pause()
+                layout = checked_layout(body.layout, candidate)
+                capabilities = current_capabilities()
+                if model_budget:
+                    checked(candidate, capabilities)
+                preview = preview_paused_edit(directory, **{
+                    **inputs, 'workflow': candidate, 'layout': layout, 'computer_capabilities': capabilities,
+                })
+                if not preview['changes']:
+                    raise SuggestionUnavailable('本次建议没有改变可执行步骤，请更具体地说明要求。')
+            outcome = 'candidate_completed'
+            return {'workflow': candidate.model_dump(mode='json'), 'layout': layout.model_dump(mode='json'),
+                    'preview': preview, 'previous_changes': baseline['changes']}
+        except SuggestionUnavailable as error:
+            if outcome:
+                outcome = 'candidate_blocked'
+            exception = problem(422, error)
+            exception.failure.update(title='未生成可用的修改', message=str(error),
+                                     next_step='原运行仍保持暂停，可以修改要求或手动编辑。')
+            raise exception from None
+        except PausedEditConflict as error:
+            raise paused_edit_problem(error) from None
+        except (Conflict, Denied, ReplayBlocked) as error:
+            raise problem(409, error) from None
+        except (WorkflowInvalid, ValueError) as error:
+            raise problem(422, error) from None
+        except (PlanningFailed, ModelError) as error:
+            code = failure_for(error)['code']
+            status = {'MODEL_TIMEOUT': 504, 'MODEL_SERVICE_UNAVAILABLE': 503}.get(code, 502)
+            raise problem(status, error) from None
+        finally:
+            try:
+                if outcome:
+                    append_planning_outcome(planning_metrics_path, request_id, project_id=planning_project_id,
+                                            mode='paused_edit', result=outcome)
+            finally:
+                planning_lock.release()
+
     @app.post('/api/runs/{run_id}/paused-edit')
     def commit_paused_workflow(run_id: uuid.UUID, body: PausedEditRequest):
         from flowcraft.workflows.paused_edit import PausedEditConflict, edit_paused_workflow
@@ -1287,6 +1413,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                         entry['model_failure_kind'] = diagnostic['kind']
                     elif unconfirmed_content_step(job):
                         entry['model_failure_kind'] = 'outcome_unknown'
+                if 'model_failure_kind' not in entry and (kind := history_review_kind(job)):
+                    entry['review_kind'] = kind
                 result.append(entry)
             return result
 

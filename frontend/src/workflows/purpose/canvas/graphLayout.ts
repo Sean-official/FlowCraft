@@ -1,5 +1,6 @@
 import {MarkerType, type Rect, type XYPosition} from '@xyflow/react';
 import {stable} from '../../../shared/stable';
+import {PAUSED_PLAN_MARKS} from '../../../runs/plan/pausedPlanScope';
 import type {WorkflowEdge} from '../../types';
 import {bindingKey, getBindingError, getExecutionEdges, orderEdgeKey} from '../graph';
 import {purposeInputs, purposeOutputs} from '../operationCatalog';
@@ -37,7 +38,7 @@ export function positionNodes(graph: PurposeGraph, nested: boolean) {
 }
 
 function withMissingPorts(ports: Port[], names: string[]) {
-  return ports.concat([...new Set(names.filter(name => !ports.some(port => port.name === name)))].map(name => ({name, label: '端口已移除', missing: true})));
+  return ports.concat([...new Set(names.filter(name => !ports.some(port => port.name === name)))].map(name => ({name, label: '此项已移除', missing: true})));
 }
 
 export function buildGraphEdges(graph: PurposeGraph, baseline: PurposeGraph | undefined, portOptions: PurposePortOptions | undefined): CanvasEdge[] {
@@ -48,7 +49,7 @@ export function buildGraphEdges(graph: PurposeGraph, baseline: PurposeGraph | un
     const title = purposeNodeLabel(source,node);
     if (!key) return title;
     const ports = output ? purposeOutputs(node,portOptions) : purposeInputs(node,portOptions?.historical);
-    return title + ' · ' + (ports.find(port=>port.name===key)?.label || '失效端口');
+    return title + ' · ' + (ports.find(port=>port.name===key)?.label || '此项已移除');
   };
   const dataEdge = (binding: PurposeBinding, diff?: PreviewChange): CanvasEdge => {
     const {source, target} = binding;
@@ -102,7 +103,8 @@ export function buildGroupEdges(group: InlinePurposeGroup, parent:string, option
 
 export function buildCanvasNodes(graph:PurposeGraph,edges:CanvasEdge[],selected:string|null|undefined,locked:boolean,
   options:PurposePortOptions|undefined, statuses:Record<string,string>|undefined, problem:string|undefined,
-  positions:Record<string,XYPosition>, details:GraphViewProps['details'], parent?:string, baseline?:PurposeGraph):CanvasNode[]{
+  positions:Record<string,XYPosition>, details:GraphViewProps['details'], pausedMarks:GraphViewProps['pausedMarks'],
+  parent?:string, baseline?:PurposeGraph):CanvasNode[]{
   const removed=baseline?.nodes.filter(node=>!graph.nodes.some(current=>current.id===node.id))||[];
   const oldPositions=baseline&&positionNodes(baseline,true);
   const used=new Set(Object.values(positions).map(point=>point.x+':'+point.y));
@@ -117,10 +119,12 @@ export function buildCanvasNodes(graph:PurposeGraph,edges:CanvasEdge[],selected:
       used.add(position.x+':'+position.y);
     }
     const state=statuses?.[spec.id];
+    const marks=pausedMarks?.get(spec.id);
+    const statusLabels=marks?[...marks].map(mark=>PAUSED_PLAN_MARKS[mark]):state?[executionStatusLabel(state)]:[];
     return {id,type:'purposeGraphNode',selected:selected===spec.id,deletable:false,position,
-      ariaLabel:state?`${purposeNodeTitle(spec)} · ${executionStatusLabel(state)}`:undefined,
+      ariaLabel:statusLabels.length?[purposeNodeTitle(spec),...statusLabels].join(' · '):undefined,
       draggable:!locked&&diff!=='removed',dragHandle:'.purpose-card-title',style:{width:cardWidth},
-      data:{spec,parent,diff,locked,details:details?.[spec.id],state,problem:problem===spec.id,
+      data:{spec,parent,diff,locked,details:details?.[spec.id],state,pausedMarks:marks,problem:problem===spec.id,
         application:spec.kind==='computer'?options?.capabilities?.find(item=>item.id===spec.capability)?.name:undefined,
         inputs:withMissingPorts([...purposeInputs(spec,options?.historical).filter(port=>port.connectable!==false &&
           (spec.kind || spec.tool!=='word.compose' || port.name!=='source' || options?.historical || spec.inputs.source ||

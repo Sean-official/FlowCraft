@@ -284,7 +284,9 @@ def test_saved_run_detail_identifies_only_the_matching_unconfirmed_content_reque
         assert response.json()['nodes'] == report['nodes']
         assert 'simulated uncertain request' not in response.text
         assert response.json().get('model_failure') == report.get('model_failure')
-        assert client.get('/api/runs').json()[0]['model_failure_kind'] == 'outcome_unknown'
+        entry = client.get('/api/runs').json()[0]
+        assert entry['model_failure_kind'] == 'outcome_unknown'
+        assert 'review_kind' not in entry
         assert 'can_continue_model' not in response.json()
         refused = client.post(endpoint + '/resume', json={
             'version': report['version'], 'checkpoint_id': report['checkpoint_id'],

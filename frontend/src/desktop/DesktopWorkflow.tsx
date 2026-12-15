@@ -1,12 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import {ReactFlow, Background, Controls, Handle, Position, addEdge, useEdgesState, useNodesState} from '@xyflow/react';
 import type {Connection, Edge, Node, NodeChange, NodeProps, ReactFlowInstance} from '@xyflow/react';
-import {ArrowLeft, Check, Download, History, Image, LoaderCircle, Maximize2, Monitor, Play, Save, Sparkles, Square, Workflow, X} from 'lucide-react';
+import {ArrowLeft, Download, History, Image, LoaderCircle, Maximize2, Monitor, Play, Save, Sparkles, Square, Workflow, X} from 'lucide-react';
 import {api, apiBlob} from '../shared/api';
 import {errorFailure} from '../shared/failures';
 import FailurePanel from '../shared/FailurePanel';
 import SystemApps from './SystemApps';
 import TaskStages from './TaskStages';
+import DesktopCompletion, {hasCompletion,readCompletion} from './DesktopCompletion';
 import type {Failure} from '../shared/failures';
 import './desktop-workflow.css';
 
@@ -23,17 +24,17 @@ type Snapshot = {run_id:string;version:string;plan:Plan;state:string;presented:b
   report?:{passed?:boolean;cleanup?:{confirmed?:boolean};error_type?:string;failure?:Failure};
   runtime:{model_calls:number;actions:number;tokens_charged:number}};
 type FlowNode = Node<{title:string;goal:string;state:string;count:number},'business'>;
-const LABELS:Record<string,string>={PLAN_READY:'计划就绪',PENDING:'待执行',RUNNING:'执行中',SUCCEEDED:'已核验',UNKNOWN:'效果待核对',
-  VERIFIED:'已读回',IN_FLIGHT:'已派发',NEEDS_REVIEW:'需要核对',
-  CONFLICT:'条件不匹配',NEEDS_APPROVAL:'需要人工决定',CANCELLED:'已取消',FAILED:'未完成',BLOCKED:'已阻断',
-  BUDGET_EXCEEDED:'预算已用完',NO_PROGRESS:'操作无进展',MODEL_UNCONFIRMED:'模型请求待核对',UNSUPPORTED:'能力不支持',DENIED:'未获授权'};
+const LABELS:Record<string,string>={PLAN_READY:'请核对计划',PENDING:'待执行',RUNNING:'执行中',SUCCEEDED:'已核验',UNKNOWN:'操作结果待核对',
+  VERIFIED:'效果已核对',IN_FLIGHT:'等待确认操作结果',NEEDS_REVIEW:'需要核对上次运行',
+  CONFLICT:'运行条件已变化',NEEDS_APPROVAL:'操作需要额外授权',CANCELLED:'已取消',FAILED:'未完成',BLOCKED:'无法继续',
+  BUDGET_EXCEEDED:'预算已用完',NO_PROGRESS:'操作无进展',MODEL_UNCONFIRMED:'模型请求待核对',UNSUPPORTED:'应用不支持此操作',DENIED:'未获授权'};
 const ACTIONS:Record<string,string>={click:'点击',open:'打开列表项',type_text:'输入文字',press_key:'按键',scroll:'滚动',drag:'拖拽',key_combo:'组合快捷键',wait:'等待'};
 const VERIFICATIONS:Record<string,string>={target_selected:'已选中目标',list_navigation_verified:'已核验进入目标'};
-const PHASES:Record<string,string>={observing:'读取当前节点状态',deciding:'模型正在选择下一步',reobserving:'复核目标位置',acting:'执行并读回动作'};
+const PHASES:Record<string,string>={observing:'正在查看应用窗口',deciding:'正在确定下一项操作',reobserving:'正在核对操作目标',acting:'正在操作并检查结果'};
 const exampleGoal='在新文档中写入标题「会议记录」，下一行写入「下周安排进度评审。」，保存为文本文件。';
 
 function StatusChip({state}:{state:string}){
-  return <span className="desktop-status" data-state={state}>{LABELS[state]||state}</span>;
+  return <span className="desktop-status" data-state={state}>{LABELS[state]||'状态待确认'}</span>;
 }
 
 function BusinessCard({data,id,selected}:NodeProps<FlowNode>){
@@ -41,7 +42,7 @@ function BusinessCard({data,id,selected}:NodeProps<FlowNode>){
     <Handle type="target" position={Position.Left}/>
     <div className="task-top"><span className="task-icon"><Workflow size={16}/></span><strong>{data.title}</strong></div>
     <p title={data.goal}>{data.goal}</p>
-    <div className="task-bottom"><StatusChip state={data.state}/><span>{data.count} 个动作</span></div>
+    <div className="task-bottom"><StatusChip state={data.state}/>{data.count>0&&<span>{data.count} 项应用操作</span>}</div>
     <Handle type="source" position={Position.Right}/>
   </div>;
 }
@@ -150,9 +151,10 @@ export default function DesktopWorkflow({workspaceKey,model,onBack,requireApplic
     finally{setPendingRequest(null);}
   }
   async function savePlan(){
-    if(!job||!draft)return;setPendingRequest('save');setFailure(null);
+    const completion=readCompletion(conditions);
+    if(!job||!draft||!hasCompletion(completion))return;
+    setPendingRequest('save');setFailure(null);
     try{
-      const completion=JSON.parse(conditions) as Pick<BusinessNode,'checks'|'files'>;
       const plan={...draft,nodes:draft.nodes.map(n=>({...n,...(n.id===selected?completion:{}),
         depends_on:edges.filter(e=>e.target===n.id).map(e=>e.source)}))};
       adopt(await api<Snapshot>(`desktop-workflows/${job.run_id}/edit`,{plan}),true);
@@ -193,12 +195,17 @@ export default function DesktopWorkflow({workspaceKey,model,onBack,requireApplic
     onNodesChange(changes);
   }
   const current=draft?.nodes.find(n=>n.id===selected);
-  const executionFailure:Failure|undefined=job?.report&&!job.report.passed?job.report.failure||{
+  const completion=readCompletion(conditions);
+  const needsStepText=!!current&&(!current.title.trim()||!current.goal.trim());
+  const executionFailure:Failure|undefined=job?.state==='NEEDS_REVIEW'&&!job.report?{
+    code:'DESKTOP_EXECUTION_REVIEW',title:'上次运行需要核对',message:'当前没有足够的信息确认应用操作是否完成。',
+    next_step:'先查看已有截图和结果。确认实际效果前，请勿重复执行或另开同一任务。',
+  }:job?.report&&!job.report.passed?job.report.failure||{
     code:'DESKTOP_EXECUTION_STOPPED',title:LABELS[job.state]||'桌面任务未完成',
-    message:job.state==='UNKNOWN'?'当前动作效果尚未确认，后继节点已停止。':
-      job.state==='NEEDS_APPROVAL'?'动作超出本次预授权范围，尚未执行。':'本次执行未满足节点、产物或资源回收条件。',
-    next_step:job.state==='UNKNOWN'?'核对动作帧、实际文档和账本；当前记录不能自动重放。':
-      '核对当前节点的子目标、完成条件和允许操作范围。当前窗口已收尾；完整运行交接将在后续扩展。',
+    message:job.state==='UNKNOWN'?'无法确认上一项操作是否生效，后续步骤已停止。':
+      job.state==='NEEDS_APPROVAL'?'下一项操作超出已授权范围，系统在执行前停了下来。':'步骤、文件结果或应用关闭情况未通过核验。',
+    next_step:job.state==='UNKNOWN'?'请核对操作截图和实际文档。确认结果前不要重复执行。':
+      '查看停下时的步骤、截图和应用关闭情况，再核对任务范围与完成条件。',
   }:undefined;
   const displayNodes=nodes.map(n=>{
     const definition=draft?.nodes.find(item=>item.id===n.id),state=job?.workflow?.nodes[n.id];
@@ -209,77 +216,82 @@ export default function DesktopWorkflow({workspaceKey,model,onBack,requireApplic
     <header className="topbar desktop-topbar">
       <button className="button secondary desktop-back" disabled={working} onClick={onBack}><ArrowLeft size={15}/>返回工作台</button>
       <div className="desktop-page-title"><Monitor size={17}/><h1>桌面工作流</h1></div>
-      <div className="top-right"><span className="local-badge"><i/>本地工作台</span></div>
     </header>
     <div className="journey-bar"><TaskStages stage={hasExecution?2:job?1:0}/></div>
     <main className={`desktop-workflow-grid${job?'':' desktop-start'}`}>
-      <aside className="desktop-business-sidebar" aria-label="任务与节点设置">
+      <aside className="desktop-business-sidebar" aria-label="任务与步骤设置">
         <section className="desktop-task-settings" aria-labelledby="desktop-task-heading">
           <h2 id="desktop-task-heading">{job?'任务设置':'新建桌面任务'}</h2>
+          {!job&&<p className="desktop-scope"><strong>实验功能</strong>目前可以在后台应用中新建并保存一份文本文件。结果通过核验后即可下载。</p>}
           <details key={job?.run_id||'start'} className="desktop-goal-settings" open={!job}>
           <summary>{job?'调整目标与应用':'任务目标与应用'}</summary>
-          <label className="desktop-field">任务目标<textarea aria-label="桌面任务目标" placeholder="描述要在新文档中写入的内容，以及如何确认结果。" maxLength={2000} value={goal} onChange={e=>setGoal(e.target.value)} disabled={working||running}/></label>
+          <label className="desktop-field">任务目标<textarea aria-label="桌面任务目标" placeholder="例如，请新建一份会议记录，写入下周五召开进度评审，并保存为文本文件。" maxLength={2000} value={goal} onChange={e=>setGoal(e.target.value)} disabled={working||running}/></label>
           {!goal&&!requireApplication&&<button className="desktop-text-button" disabled={working||running} onClick={()=>setGoal(exampleGoal)}>填入示例目标</button>}
           <div className="desktop-app-label">执行应用</div>
           <div className="desktop-application-choice" aria-busy={pendingRequest==='resolve'}>
             <div className="desktop-app-name"><Monitor size={17}/><div>
-              <strong>{application?.name||(requireApplication?'选择系统应用':'VS Code')}</strong>
-              <small>{pendingRequest==='resolve'?'正在解析启动文件…':application?'系统应用':requireApplication?'后台应用':'专用隔离入口'}</small>
+              <strong>{application?.name||(requireApplication?'尚未选择应用':'VS Code')}</strong>
+              {pendingRequest==='resolve'&&<small role="status">正在核对应用是否可以后台启动…</small>}
             </div></div>
             <SystemApps ready={!working&&!running} onSelect={selection=>void chooseApplication(selection)}/>
-            {application&&!requireApplication&&<button className="desktop-text-button" onClick={useKnownHost} disabled={working||running}>使用 VS Code 专用入口</button>}
+            {application&&!requireApplication&&<button className="desktop-text-button" onClick={useKnownHost} disabled={working||running}>改用 VS Code</button>}
           </div>
-          <p className="desktop-scope">在后台编辑一个新文档，核验后可下载文本文件。{application&&'所选应用须处于关闭状态，并能直接打开文本文件。'}</p>
-          {application&&<div className="desktop-launch-details">
-            <strong>启动文件</strong><code>{application.executable}</code>
-            <details>
-              <summary>启动授权详情</summary>
-              <small>参数 {application.arguments.join(' ')}（本次唯一文本路径）<br/>EXE SHA-256 {application.sha256.slice(0,16)}…</small>
-              <p>仅对信任的应用授予启动权限。私有桌面隔离窗口与输入，应用仍拥有当前用户的文件权限。模型仅接收控件元数据。</p>
-            </details>
-          </div>}
+          <p className="desktop-scope">{!application&&requireApplication?'先选择一个已关闭、能直接打开文本文件的应用。':'生成时会把任务描述发送给规划模型。请勿在描述中填写敏感信息。'}</p>
+          {application&&<details className="desktop-launch-details">
+            <summary>应用启动信息</summary>
+            <p>启动文件 <code>{application.executable}</code></p>
+            <small>参数 <code>{application.arguments.join(' ')}</code>程序指纹 <code>{application.sha256}</code></small>
+          </details>}
           <button className="button primary desktop-generate" onClick={()=>void prepare()} aria-busy={pendingRequest==='prepare'} disabled={working||running||goal.trim().length<2||requireApplication&&!application}>
-            {pendingRequest==='prepare'?<LoaderCircle size={16} className="spin"/>:<Sparkles size={16}/>} {pendingRequest==='prepare'?'正在生成计划…':'生成业务工作流'}
+            {pendingRequest==='prepare'?<LoaderCircle size={16} className="spin"/>:<Sparkles size={16}/>} {pendingRequest==='prepare'?'正在生成计划…':job?'生成新计划':'生成计划'}
           </button>
           </details>
           {!job&&failure&&<FailurePanel failure={failure} alert/>}
           {job?.application&&!locked&&<label className="desktop-launch-approval">
             <input type="checkbox" checked={launchApproved} onChange={event=>setLaunchApproved(event.target.checked)} disabled={dirty||working}/>
-            <span><strong>允许后台启动 {job.application.name}</strong><code>{job.application.executable}</code>授权本版计划编辑与保存本次新建文本。</span>
+            <span><strong>允许后台启动 {job.application.name}</strong><code>{job.application.executable}</code>
+              这项授权仅适用于当前计划和本次新建的文本。应用在独立的后台窗口运行，仍拥有你当前 Windows 账户的文件权限。请仅授权你信任的应用。</span>
           </label>}
         </section>
         {current&&<section className="desktop-node-editor" aria-labelledby="desktop-node-heading">
-          <div className="desktop-node-editor-heading"><h2 id="desktop-node-heading">节点详情</h2><code title={current.id}>{current.id}</code></div>
-          <label className="desktop-field">业务名称<input aria-label="业务节点名称" value={current.title} onChange={e=>change('title',e.target.value)} disabled={locked||working}/></label>
-          <label className="desktop-field">当前子目标<textarea aria-label="业务节点子目标" value={current.goal} onChange={e=>change('goal',e.target.value)} disabled={locked||working}/></label>
-          <dl className="desktop-node-ports">
-            <dt>输入</dt><dd>{current.inputs.join('、')||'当前应用状态'}</dd>
-            <dt>输出</dt><dd>{current.outputs.join('、')||'节点完成证据'}</dd>
-          </dl>
-          <details><summary>完成条件</summary><textarea className="desktop-checks-editor" aria-label="节点完成条件" value={conditions} onChange={e=>{setConditions(e.target.value);setDirty(true);}} disabled={locked||working}/></details>
-          {!locked&&<button className="button secondary" onClick={()=>void savePlan()} disabled={!dirty||working}>{pendingRequest==='save'?<LoaderCircle size={14} className="spin"/>:<Save size={14}/>}保存计划修改</button>}
-          {dirty&&<p className="desktop-edit-hint">先保存修改，再切换节点或执行。修改子目标时，请同步完成条件。</p>}
+          <h2 id="desktop-node-heading">步骤详情</h2>
+          <label className="desktop-field">步骤名称<input value={current.title} maxLength={80} onChange={e=>change('title',e.target.value)} disabled={locked||working}/></label>
+          <label className="desktop-field">这一步要做什么<textarea value={current.goal} maxLength={800} onChange={e=>change('goal',e.target.value)} disabled={locked||working}/></label>
+          {!!(current.inputs.length||current.outputs.length)&&<dl className="desktop-node-ports">
+            {!!current.inputs.length&&<><dt>需要</dt><dd>{current.inputs.join('、')}</dd></>}
+            {!!current.outputs.length&&<><dt>预期得到</dt><dd>{current.outputs.join('、')}</dd></>}
+          </dl>}
+          <DesktopCompletion completion={completion} disabled={locked||working} onChange={value=>{
+            setConditions(JSON.stringify(value,null,2));setDirty(true);
+          }}/>
+          <details><summary>技术详情</summary><p>步骤编号 <code>{current.id}</code></p>
+            <label className="desktop-field">完成条件（JSON）<textarea className="desktop-checks-editor" value={conditions} onChange={e=>{setConditions(e.target.value);setDirty(true);}} disabled={locked||working}/></label>
+          </details>
+          {!locked&&<button className="button secondary" onClick={()=>void savePlan()} disabled={!dirty||working||needsStepText||!hasCompletion(completion)}>{pendingRequest==='save'?<LoaderCircle size={14} className="spin"/>:<Save size={14}/>}保存修改</button>}
+          {dirty&&<p className="desktop-edit-hint">{needsStepText?'请填写步骤名称和目标。':'保存后可以切换步骤或运行。若更改了步骤目标，也请核对完成条件是否仍然匹配。'}</p>}
         </section>}
       </aside>
       {job&&<section className="desktop-business-main" aria-labelledby="desktop-plan-heading">
         <div className="desktop-plan-toolbar">
           <div className="desktop-plan-heading">
-            <div><h2 id="desktop-plan-heading">{draft?.name||'业务计划'}</h2><span role="status">{job&&<StatusChip state={job.state}/>}</span></div>
-            {job&&<details className="desktop-run-meta"><summary>版本与用量</summary>
+            <div><h2 id="desktop-plan-heading">{draft?.name||'任务计划'}</h2><span role="status">{job&&<StatusChip state={job.state}/>}</span></div>
+            {job&&<details className="desktop-run-meta"><summary>技术详情和模型用量</summary>
               <small>版本 <code>{job.version.slice(0,10)}</code> · 运行 <code>{job.run_id.slice(0,8)}</code></small>
               <small className="desktop-meter">{model} · 模型 {job.runtime.model_calls} 次 · 动作 {job.runtime.actions} 次 · {job.runtime.tokens_charged} tokens</small>
             </details>}
           </div>
           <div className="desktop-plan-actions">
-            {dirty?<span className="desktop-unsaved">有未保存的修改</span>:
-              job?.presented&&!hasExecution&&<span className="desktop-presented"><Check size={14}/>可核对计划</span>}
-            {running?<button className="button secondary" disabled={stopRequested} onClick={()=>void cancel()}><Square size={14}/>{stopRequested?'正在取消…':'取消执行'}</button>:
+            {dirty&&<span className="desktop-unsaved">有未保存的修改</span>}
+            {running?<button className="button secondary" disabled={stopRequested} onClick={()=>void cancel()}><Square size={14}/>{stopRequested?'正在停止后续操作…':'停止任务'}</button>:
+              !locked&&
               <button className="button primary" onClick={()=>void execute()} disabled={!job?.presented||dirty||working||locked||!!job?.application&&!launchApproved}>
-                {pendingRequest==='run'?<LoaderCircle size={15} className="spin"/>:<Play size={15}/>}执行此计划
+                {pendingRequest==='run'?<LoaderCircle size={15} className="spin"/>:<Play size={15}/>}开始运行
               </button>}
             {job?.report?.passed&&<button className="button secondary" onClick={()=>void download()}><Download size={14}/>下载结果</button>}
           </div>
         </div>
+        {!hasExecution&&<p className="desktop-plan-guide" role="status">{dirty?'保存修改后可以开始运行。':
+          !job.presented?'正在准备计划预览…':job.application&&!launchApproved?'点击画布中的步骤核对计划，再确认应用启动授权。':'点击画布中的步骤查看目标与完成条件，核对后即可开始运行。'}</p>}
         {(failure||executionFailure)&&<FailurePanel failure={failure||executionFailure!} alert/>}
         <div className="desktop-business-canvas" data-testid="desktop-business-canvas">
           <ReactFlow<FlowNode> nodes={displayNodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{padding:.2}}
@@ -294,39 +306,44 @@ export default function DesktopWorkflow({workspaceKey,model,onBack,requireApplic
         {hasExecution&&<div className="desktop-evidence-grid">
           <section className="desktop-action-feed" aria-labelledby="desktop-action-heading">
             <header className="desktop-evidence-heading"><h3 id="desktop-action-heading"><History size={16}/>执行记录</h3></header>
-            {running&&<p className="desktop-current-phase" role="status">{[draft?.nodes.find(n=>n.id===job.workflow?.current_node)?.title,PHASES[job.workflow?.phase||'']||'准备后台会话'].filter(Boolean).join(' · ')}</p>}
+            {running&&<p className="desktop-current-phase" role="status">{[draft?.nodes.find(n=>n.id===job.workflow?.current_node)?.title,
+              stopRequested?'已请求停止，正在确认已发出的操作。':PHASES[job.workflow?.phase||'']||'正在准备后台应用'].filter(Boolean).join(' · ')}</p>}
             {job?.workflow?.history.length?<ol>
               {job.workflow.history.map(row=>{
                 const rowFrame=row.after_frame_id||row.before_frame_id;
                 return <li key={row.action_id} data-testid={`business-action-${row.node_id}`}>
-                  <div className="desktop-action-title"><strong>{ACTIONS[row.action.action]||row.action.action}</strong><StatusChip state={row.state}/></div>
-                  <div className="desktop-action-meta"><span>{draft?.nodes.find(n=>n.id===row.node_id)?.title||row.node_id}</span>
-                    <button className="desktop-text-button" aria-pressed={frame===rowFrame} onClick={()=>setFrame(rowFrame)}>查看动作帧</button></div>
-                  {row.verification&&<code>{VERIFICATIONS[row.verification]||row.verification}</code>}
+                  <div className="desktop-action-title"><strong>{ACTIONS[row.action.action]||'应用操作'}</strong><StatusChip state={row.state}/></div>
+                  <div className="desktop-action-meta"><span>{draft?.nodes.find(n=>n.id===row.node_id)?.title||'桌面任务步骤'}</span>
+                    {rowFrame&&<button className="desktop-text-button" aria-pressed={frame===rowFrame} onClick={()=>setFrame(rowFrame)}>{row.after_frame_id?'查看操作后截图':'查看操作前截图'}</button>}</div>
+                  {row.verification&&VERIFICATIONS[row.verification]&&<p>{VERIFICATIONS[row.verification]}</p>}
+                  <details className="desktop-run-meta"><summary>操作技术详情</summary><small><code>{row.action_id}</code>
+                    {row.verification&&<> · <code>{row.verification}</code></>}</small></details>
                 </li>;
               })}
-            </ol>:<p className="desktop-evidence-empty">{running?'正在等待首条动作记录。':'执行后可按节点查看动作与核验结果。'}</p>}
+            </ol>:<p className="desktop-evidence-empty">{running?'应用开始操作后，记录会显示在这里。':'本次任务没有可查看的应用操作记录。'}</p>}
             {job?.report&&<p className="desktop-final-result" data-state={job.state}>
-              {job.report.passed?'任务与资源核验通过':`本次执行：${LABELS[job.state]||job.state}`} · {job.report.cleanup?.confirmed?'应用已回收':'请查看资源核对结果'}
+              {job.report.passed?'文本已核验，可以下载。':`本次任务${LABELS[job.state]||'未完成'}。`}{' '}
+              {job.report.cleanup?.confirmed?'已确认后台应用结束。':'后台应用的关闭情况尚未确认。'}
             </p>}
           </section>
           <section className="desktop-live-frame" aria-labelledby="desktop-frame-heading">
-            <header className="desktop-evidence-heading"><h3 id="desktop-frame-heading"><Monitor size={16}/>{frame?'动作历史帧':'后台窗口实况'}</h3>
-              {frame&&<button className="desktop-text-button" onClick={()=>setFrame(null)}>返回实时画面</button>}
+            <header className="desktop-evidence-heading"><h3 id="desktop-frame-heading"><Monitor size={16}/>{frame?'所选操作的截图':'后台应用截图'}</h3>
+              {frame&&<button className="desktop-text-button" onClick={()=>setFrame(null)}>返回最近截图</button>}
             </header>
             {screenshot&&!imageFailed?<button className="desktop-frame-image" aria-label="查看完整后台窗口截图" aria-haspopup="dialog" onClick={()=>frameDialog.current?.showModal()}>
               <img src={screenshot} alt={frame?'所选动作的后台窗口截图':'当前桌面任务的后台窗口截图'} onError={markFrameFailed}/>
               <span><Maximize2 size={13}/>查看大图</span>
             </button>:<div className="desktop-frame-placeholder" role="status">
               {frameId&&!imageFailed?<LoaderCircle className="spin" size={20}/>:<Image size={22}/>}
-              <span>{imageFailed?'截图暂不可用，仍可查看动作记录。':frameId?'正在加载后台截图…':'执行开始后显示本次后台窗口。'}</span>
+              <span>{imageFailed?'截图暂不可用。请查看执行记录了解已完成的操作。':frameId?'正在加载后台截图…':
+                running?'等待后台窗口的第一张截图…':'本次任务没有可查看的后台截图。'}</span>
             </div>}
           </section>
         </div>}
       </section>}
     </main>
     <dialog className="desktop-frame-dialog" ref={frameDialog} aria-labelledby="desktop-frame-dialog-heading">
-      <header className="desktop-evidence-heading"><h3 id="desktop-frame-dialog-heading">{frame?'动作历史帧':'后台窗口实况'}</h3>
+      <header className="desktop-evidence-heading"><h3 id="desktop-frame-dialog-heading">{frame?'所选操作的截图':'后台应用截图'}</h3>
         <button className="icon-button" type="button" aria-label="关闭后台截图" autoFocus onClick={()=>frameDialog.current?.close()}><X size={19}/></button>
       </header>
       {screenshot&&!imageFailed?<img src={screenshot} alt="后台窗口截图" onError={markFrameFailed}/>:<p className="desktop-evidence-empty">{imageFailed?'截图暂不可用。':'正在加载后台截图…'}</p>}

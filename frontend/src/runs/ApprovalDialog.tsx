@@ -1,26 +1,29 @@
 import { AlertTriangle, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type {Run} from './types';
-import {artifactFilename,isManagedArtifactPath,resolveRunStep} from './runLabels';
+import {approvalKind,approvalStep,artifactFilename,isManagedArtifactPath} from './runLabels';
 
 export default function ApprovalDialog({run,busy,onDecide,onClose}:{run:Run;busy:boolean;onDecide:(allowed:boolean)=>void;onClose:()=>void}){
   const action=run.pending_approval;
   const dialog=useRef<HTMLDialogElement>(null);
+  const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{
     const element=dialog.current;
     element?.showModal();
+    heading.current?.focus({preventScroll:true});
     return ()=>element?.close();
   },[action?.digest]);
   if(!action)return null;
-  const move=action.capability==='file.move' && action.action_id.includes('/move/');
-  const calendar=action.capability==='calendar.submit';
+  const kind=approvalKind(action);
+  const move=kind==='move';
+  const calendar=kind==='calendar';
   const effect=calendar?'创建日历事件':move?'移动':'覆盖';
-  const step=resolveRunStep(run,move?action.action_id.split('/move/')[0]:action.action_id);
+  const step=approvalStep(run,action);
   const managed=isManagedArtifactPath(action.source);
   const source=managed?(calendar?'本次运行中的日历草稿':'本次运行中的文件'):action.source;
   return <dialog ref={dialog} className="approval-dialog" aria-labelledby="approval-title" onCancel={event=>{event.preventDefault();if(!busy)onClose();}}>
     <div className="approval-dialog-heading"><span className="warning-symbol"><ShieldCheck size={22}/></span><button className="icon-button" aria-label="稍后处理审批" onClick={onClose} disabled={busy}><X size={18}/></button></div>
-    <h2 id="approval-title">{calendar?'确认创建外部日历事件':move?'确认移动文件':'确认覆盖已有文件'}</h2>
+    <h2 id="approval-title" ref={heading} tabIndex={-1}>{calendar?'确认创建外部日历事件':move?'确认移动文件':'确认覆盖已有文件'}</h2>
     <div className="approval-warning"><AlertTriangle size={16}/><span>{calendar?'批准后，将向项目绑定的日历提交此草稿。':move?'批准后，源文件将移至下方的新路径。':'写入已暂停。批准后，源文件内容将替换目标文件。'}</span></div>
     {step&&<p>{step.label}</p>}
     {calendar ? action.calendar ? <dl className="approval-details">

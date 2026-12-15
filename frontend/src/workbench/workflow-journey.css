@@ -1,0 +1,151 @@
+.studio-shell .task-home:has(.workflow-start) {
+  min-height: min-content;
+  padding: clamp(52px, 7vh, 80px) clamp(16px, 4cqi, 56px) clamp(38px, 9vh, 100px);
+  background-color: #f8fbff;
+  background-image:
+    radial-gradient(ellipse 48% 52% at 50% 54%, #fbfdff 18%, transparent 100%),
+    radial-gradient(ellipse 46% 56% at 27% 25%, #b2eee773, transparent 98%),
+    radial-gradient(ellipse 48% 50% at 76% 34%, #d7dbff9c, transparent 98%),
+    radial-gradient(#cddae6 0.8px, transparent 1px);
+  background-size: auto, auto, auto, 22px 22px;
+}
+.workflow-start {
+  display: grid;
+  gap: 20px;
+  width: min(100%, 666px);
+  min-width: 0;
+  color: var(--text);
+  text-align: left;
+}
+.workflow-start header { display: grid; justify-items: center; text-align: center; gap: 10px; }
+.workflow-illustration {
+  width: min(100%, 390px, 47vh);
+  height: auto;
+  margin-bottom: 6px;
+  overflow: visible;
+  pointer-events: none;
+}
+.illustration-tile { filter: drop-shadow(0 4px 7px #31437c17); }
+.illustration-core { filter: drop-shadow(0 6px 9px #146e7e42); }
+.studio-shell .workflow-start h1 {
+  font-size: clamp(26px, 4.5cqi, 36px);
+  line-height: 1.3;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  letter-spacing: -.035em;
+}
+.workflow-start header p, .draft-review p {
+  margin: 0; color: var(--muted); font-size: 15px; line-height: 1.65; text-wrap: pretty;
+}
+.workflow-start .task-composer { min-width: 0; }
+.draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.start-paths { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+.start-paths button {
+  --path-color: #346ac3;
+  --path-bg: #eaf2ff;
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 13px;
+  padding: 17px; text-align: left; background: #ffffffed; color: var(--text);
+  border-radius: 15px; border: 1px solid var(--border); font-size: 15px;
+  box-shadow: var(--shadow-sm);
+}
+.start-paths button:last-child { --path-color: #7151cf; --path-bg: #f0ecff; }
+.start-paths button > svg:first-child {
+  box-sizing: content-box; width: 21px; height: 21px; padding: 10px;
+  background: var(--path-bg); color: var(--path-color); border-radius: 12px;
+}
+.start-paths button > svg:last-child { color: var(--subtle); width: 17px; }
+.start-paths button:is(:hover:enabled,:focus-visible) {
+  background: white;
+  border-color: color-mix(in srgb,var(--path-color) 50%,white);
+  box-shadow: var(--shadow-md);
+}
+.start-paths button:hover:enabled > svg:last-child { color: var(--path-color); }
+.start-paths small { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.workflow-start .purpose-source-field { display: grid; gap: 5px; min-width: 0; }
+.workflow-start > .failure-panel { margin: 0; }
+.draft-review {
+  display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 12px 16px; background: var(--primary-soft); border-bottom: 1px solid var(--border);
+}
+.draft-review h2 { display: flex; gap: 7px; align-items: center; margin: 0 0 3px; font-size: 15px; overflow-wrap: anywhere; }
+.draft-review p { font-size: 13px; }
+.studio-shell .journey-strip {
+  display: flex; flex: none; gap: 5px 14px; align-items: center; flex-wrap: wrap;
+  padding: 7px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+  font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere;
+}
+.journey-strip strong { color: var(--text); font-weight: 600; }
+.run-progress { --state-color: var(--primary); }
+.run-progress[data-status=SUCCEEDED] { --state-color: var(--success); }
+.run-progress:is([data-status=NEEDS_REVIEW],[data-status=UNKNOWN],[data-status=MODEL_UNCONFIRMED]) { --state-color: var(--review); }
+.journey-strip:is([data-status=NEEDS_REVIEW],[data-status=UNKNOWN]) .button[aria-controls="workbench-panel-run"] {
+  background: var(--review-bg); border-color: #d7c7f2; color: var(--review);
+}
+.run-progress:is([data-status=PAUSING],[data-status=PAUSED],[data-status=WAITING_APPROVAL]) { --state-color: var(--warning); }
+.run-progress:is([data-status=FAILED],[data-status=MODEL_FAILED],[data-status=REJECTED]) { --state-color: var(--danger); }
+.run-progress:is([data-status=INTERRUPTED],[data-status=CANCELLED]) { --state-color: var(--muted); }
+.journey-strip .journey-state {
+  display: inline-flex; align-items: center; gap: 7px;
+  color: var(--state-color); background: color-mix(in srgb,var(--state-color) 9%,white);
+  padding: 4px 10px; border-radius: 16px;
+}
+.journey-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.journey-count { display: inline-flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.journey-count progress { width: clamp(56px,11cqi,132px); }
+.run-progress progress {
+  height: 6px; accent-color: var(--state-color);
+  appearance: none; border: 0; border-radius: 5px; background: var(--border);
+}
+.run-progress progress::-moz-progress-bar { border-radius: 5px; background: var(--state-color); }
+.run-progress progress::-webkit-progress-bar { background: var(--border); border-radius: 5px; }
+.run-progress progress::-webkit-progress-value { background: var(--state-color); border-radius: 5px; }
+.studio-shell .journey-strip .button { margin-left: auto; font-size: 13px; min-height: 29px; padding: 3px 9px; }
+.studio-shell .journey-strip .button + .button { margin-left: 0; }
+.run-consequence, .settings-advice, .dialog-explanation, .no-run-hint {
+  font-size: 13px; line-height: 1.6; color: var(--muted); margin: 0; overflow-wrap: anywhere;
+}
+.run-consequence { flex-basis: 100%; }
+.settings-advice { padding-bottom: 9px; }
+.workflow-deliverables .settings-advice { padding:0 9px 9px; }
+.workflow-deliverable-bar .workflow-deliverable-actions { flex-wrap: wrap; }
+.studio-shell .workflow-deliverable-bar .button { font-size:13px; min-height:31px; }
+.studio-shell .workflow-deliverable-heading span { font-size:13px; }
+.no-run-hint { padding: 12px 0; }
+.run-results-first { scroll-margin-top: 8px; }
+.run-results-first:focus-visible { outline-offset: -2px; }
+.studio-shell .workflow-consequence-dialog { width: min(460px, 94vw); }
+.workflow-consequence-dialog .dialog-explanation { font-size: 14px; color: var(--text); margin-bottom: 10px; }
+.operation-file-dialog .dialog-explanation { padding: 12px 14px 3px; }
+.operation-file-dialog .workspace-file-selection { position:sticky; bottom:0; }
+.operation-file-dialog .workspace-panel .workspace-file-selection button { font-size:13px; min-height:32px; }
+.operation-file-dialog .workspace-file-selection > button { color:#fff; background:var(--primary); border-color:var(--primary); }
+.operation-file-dialog .workspace-panel { scroll-padding-bottom:128px; }
+.workflow-consequence-dialog .draft-actions { margin-top: 16px; justify-content: flex-end; }
+.studio-shell .button.end-run { color: #fff; background: #a3302e; border: 1px solid #a3302e; }
+.studio-shell .button.end-run:hover:enabled { background: #7b2322; }
+.workbench-help details + details { border-top:1px solid var(--border); }
+.workbench-help summary { cursor:pointer; padding:13px 3px; font-size:14px; font-weight:600; }
+.workbench-help summary:hover, .workbench-help details[open] summary { color:var(--primary-hover); }
+.workbench-help p { margin:0 0 14px 18px; font-size:14px; line-height:1.75; overflow-wrap:anywhere; }
+@container workbench-canvas (max-width: 650px) {
+  .start-paths { grid-template-columns: 1fr; gap: 10px; }
+  .start-paths button { padding: 11px 12px; }
+  .workflow-start header p { font-size: 14px; text-wrap: balance; }
+  .workflow-illustration { width: min(90%, 305px); margin-bottom: 2px; }
+  .studio-shell .journey-strip { padding: 6px 10px; gap: 4px 9px; }
+  .workflow-start { gap: 13px; }
+}
+@container workbench-canvas (max-width: 480px) {
+  .workflow-start header p span { display: block; }
+}
+@media (max-width: 680px) {
+  .studio-shell .workflow-start .composer-actions .button { width: 100%; justify-content: center; }
+  .studio-shell .task-home:has(.workflow-start) { padding: 48px 16px 26px; }
+}
+@media (max-height: 710px) {
+  .workflow-illustration { width: min(80%, 240px); margin-bottom: 0; }
+  .workflow-start { gap: 13px; }
+}
+@media (max-height: 590px) {
+  .workflow-illustration { display: none; }
+}

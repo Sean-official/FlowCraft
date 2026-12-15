@@ -34,7 +34,9 @@ from flowcraft.workflows.purpose.definition import (
     AUTHORED_WORKFLOW_VERSION, ComputerNodeSpec, ContentNodeSpec, PurposeNodeSpec, PurposeWorkflowSpec,
     WorkspaceFileInput, validate_purpose_editor,
 )
-from flowcraft.workspace.paths import path_metadata, workspace_file_path, workspace_path_parts
+from flowcraft.workspace.paths import (
+    WORKFLOW_SUFFIX, path_metadata, workflow_stem, workspace_file_path, workspace_path_parts,
+)
 
 
 MAX_DOCUMENT_BYTES = 65536
@@ -267,9 +269,10 @@ def _encode_document(document: WorkflowDocument) -> bytes:
 
 
 def _workspace_title(filename: str) -> str:
-    suffix = '.workflow.json'
-    stem = filename[:-len(suffix)] if filename.casefold().endswith(suffix) else Path(filename).stem
-    return stem.strip()[:120] or NEW_WORKFLOW_NAME
+    title = workflow_stem(filename)
+    if title == filename:  # Historical API clients could save a document under a plain JSON name.
+        title = Path(filename).stem
+    return title.strip()[:120] or NEW_WORKFLOW_NAME
 
 
 def _definition_path(policy: FilePolicy, relative: str, *, create: bool = False):
@@ -278,8 +281,8 @@ def _definition_path(policy: FilePolicy, relative: str, *, create: bool = False)
     parts = workspace_path_parts(relative)
     if any(PureWindowsPath(part).is_reserved() or any(c in part for c in '<>"|?*') for part in parts):
         raise Denied('Windows device names and invalid filename characters are not permitted')
-    if not parts or relative.endswith(('/', '\\')) or Path(parts[-1]).suffix.casefold() != '.json':
-        raise tagged(WorkflowInvalid('Workflow file must have a JSON filename'), 'INVALID_REQUEST', field='path')
+    if not parts or relative.endswith(('/', '\\')) or Path(parts[-1]).suffix.casefold() not in {WORKFLOW_SUFFIX, '.json'}:
+        raise tagged(WorkflowInvalid('Expected a workflow document filename'), 'INVALID_REQUEST', field='path')
     return '/'.join(parts), workspace_file_path(policy, parts, create=create)
 
 
@@ -634,13 +637,13 @@ def workspace_workflow_router(policy: FilePolicy, session_token: str, problem, w
             if saved is not None:
                 return doc_response(saved)
             directory = '/'.join(workspace_path_parts(body.directory))
-            name = body.name.strip()
+            name = workflow_stem(body.name.strip()).strip()
             if not name or name[-1] == '.' or any(c in name for c in '/\\:'):
                 raise tagged(WorkflowInvalid('Expected a workflow name'), 'INVALID_REQUEST', field='path')
             last = 1000 if name == NEW_WORKFLOW_NAME else 1
             for index in range(1, last + 1):
                 title = name if index == 1 else f'{name} ({index})'
-                path = '/'.join(filter(None, (directory, f'{title}.workflow.json')))
+                path = '/'.join(filter(None, (directory, f'{title}{WORKFLOW_SUFFIX}')))
                 try:
                     workflow = body.workflow
                     if workflow is None:

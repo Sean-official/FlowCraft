@@ -9,7 +9,7 @@ from flowcraft.execution.file_policy import Conflict, Denied, ReplayBlocked, fin
 from flowcraft.models.schema import FrozenModel
 from flowcraft.workflows.definition import goal_file_path
 from flowcraft.workspace.atomic_rename import rename_without_replacing
-from flowcraft.workspace.paths import path_metadata, workspace_path_parts
+from flowcraft.workspace.paths import WORKFLOW_SUFFIXES, path_metadata, workspace_path_parts
 
 
 class Transfer(FrozenModel):
@@ -26,7 +26,7 @@ def _rel(value):
     parts = workspace_path_parts(value)
     if not parts or '/'.join(parts) != value or any(any(c in part for c in '<>"|?*') for part in parts):
         raise Denied('A move requires canonical visible project-relative filenames')
-    if value.casefold().endswith('.workflow.json'):
+    if value.casefold().endswith(WORKFLOW_SUFFIXES):
         raise Denied('Use the workspace workflow editor to rename a workflow definition')
     return value
 

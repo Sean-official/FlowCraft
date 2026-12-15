@@ -1,0 +1,29 @@
+.run-state-details {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.run-state-details p { margin: 0; }
+.run-state-details p + p { margin-top: 3px; }
+.run-state-details .button { justify-self: start; }
+.run-state-details details { color: var(--muted); }
+.run-state-details summary { cursor: pointer; }
+.studio-run-strip .run-status:is(.unknown,.needs_review,.model_unconfirmed) { color: var(--review); background: var(--review-bg); }
+.studio-run-strip:focus, .run-review-content h3:focus { outline: 2px solid var(--primary); outline-offset: 2px; }
+.results-panel .recoverable-runs { margin-block: 12px; padding-inline: 0; }
+.recoverable-runs ul li { max-width: 100%; }
+.recoverable-runs ul .button { height: auto; min-height: 35px; padding-block: 4px; text-align: start; white-space: normal; }
+.recoverable-runs ul .button :is(strong, .pending-run-name) { overflow-wrap: anywhere; }
+.recoverable-runs ul .button svg { flex: none; }
+.purpose-card[data-execution-state=PAUSED] {
+  --purpose-card-status: #874009;
+  border-color: #c28e46;
+}

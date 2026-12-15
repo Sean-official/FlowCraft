@@ -110,6 +110,8 @@ class InputIsolationMonitor:
         self._started_monotonic: float | None = None
         self._stopped_monotonic: float | None = None
         self._baseline: InputSnapshot | None = None
+        self._first_change_ms: dict[str, int] = {}
+        self._max_cursor_distance = 0.0
         self._last: InputSnapshot | None = None
         self._last_sample_time: float | None = None
         self._sample_count = 0
@@ -195,6 +197,8 @@ class InputIsolationMonitor:
             self._last_sample_time = sampled_at
             if self._baseline is None:
                 self._baseline = snapshot
+            self._max_cursor_distance = max(self._max_cursor_distance,
+                math.dist(snapshot.cursor_position, self._baseline.cursor_position))
             if self._last is not None:
                 for kind, previous, current in (
                     ("foreground", self._last.foreground_hwnd, snapshot.foreground_hwnd),
@@ -202,6 +206,8 @@ class InputIsolationMonitor:
                     ("cursor", self._last.cursor_position, snapshot.cursor_position),
                 ):
                     if current != previous:
+                        if kind not in self._first_change_ms and self._started_monotonic is not None:
+                            self._first_change_ms[kind] = round((sampled_at - self._started_monotonic) * 1000)
                         self._change_counts[kind] += 1
                         self._changed[kind] = True
             self._last = snapshot
@@ -251,6 +257,8 @@ class InputIsolationMonitor:
                 "focus_changed": self._changed["focus"],
                 "cursor_changed": self._changed["cursor"],
                 "observed_change_counts": dict(self._change_counts),
+                "first_change_ms": dict(self._first_change_ms),
+                "max_cursor_distance_px": round(self._max_cursor_distance, 2),
                 "mean_sample_gap_seconds": (
                     self._gap_sum / self._gap_count if self._gap_count else 0.0
                 ),

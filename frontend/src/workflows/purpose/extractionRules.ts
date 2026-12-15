@@ -19,17 +19,13 @@ export function validProjectionColumn(value: unknown): value is string {
   return typeof value === 'string' && /\S/.test(value) && Array.from(value).length <= 120;
 }
 
-export function parseTableProjection(value?: PurposeValue) {
-  const raw = value === undefined ? '{}' : value;
-  if (typeof raw !== 'string') return null;
+export function parseTableRuleObject(value?: PurposeValue) {
+  if (value !== undefined && typeof value !== 'string') return null;
+  const raw = value ?? '{}';
   let rules: unknown;
   try { rules = JSON.parse(raw); } catch { return null; }
   if (!jsonObject(rules)) return null;
-  const select = Object.hasOwn(rules, 'select') ? rules.select : null;
-  if (select !== null && (!Array.isArray(select) || !select.length || select.length > maxProjectionColumns ||
-    !select.every(validProjectionColumn) || new Set(select).size !== select.length)) return null;
-
-  // Only edit the projection's JSON tokens so other rules keep their exact numbers and representation.
+  // Keep the original tokens of every member outside the edited rule.
   const tokens = raw.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{},\[\]]/g);
   const members = new Map<string, {end: number; keyEnd: number}>();
   let depth = 0;
@@ -50,23 +46,36 @@ export function parseTableProjection(value?: PurposeValue) {
     if (token[0] === '{' || token[0] === '[') depth++;
     if (token[0] === '}' || token[0] === ']') depth--;
   }
-  const projection = members.get('select');
+  function readRule(key: string) {
+    const member = members.get(key);
+    return member && raw.slice(member.keyEnd, member.end).replace(/^\s*:\s*/, '').trim();
+  }
+  function writeRule(key: string, encoded: string) {
+    const member = members.get(key);
+    if (!member) {
+      const separator = members.size ? ',' : '';
+      return raw.slice(0, closing) + separator + JSON.stringify(key) + ':' + encoded + raw.slice(closing);
+    }
+    const original = raw.slice(member.keyEnd, member.end);
+    const beforeValue = original.match(/^\s*:\s*/)?.[0] ?? ':';
+    const afterValue = original.match(/\s*$/)?.[0] ?? '';
+    return raw.slice(0, member.keyEnd) + beforeValue + encoded + afterValue + raw.slice(member.end);
+  }
+  return {rules, keys: [...members.keys()], readRule, writeRule, raw};
+}
+
+export function parseTableProjection(value?: PurposeValue) {
+  const object = parseTableRuleObject(value);
+  if (!object) return null;
+  const select = Object.hasOwn(object.rules, 'select') ? object.rules.select : null;
+  if (select !== null && (!Array.isArray(select) || !select.length || select.length > maxProjectionColumns ||
+    !select.every(validProjectionColumn) || new Set(select).size !== select.length)) return null;
   return {
-    rules,
+    ...object,
     fields: select as string[] | null,
-    unknownRules: [...members.keys()].filter(key => !tableRuleNames.has(key)),
-    write(fields: string[] | null) {
-      const encoded = JSON.stringify(fields);
-      if (!projection) {
-        if (!fields) return raw;
-        const separator = members.size ? ',' : '';
-        return raw.slice(0, closing) + separator + '"select":' + encoded + raw.slice(closing);
-      }
-      const original = raw.slice(projection.keyEnd, projection.end);
-      const beforeValue = original.match(/^\s*:\s*/)?.[0] ?? ':';
-      const afterValue = original.match(/\s*$/)?.[0] ?? '';
-      return raw.slice(0, projection.keyEnd) + beforeValue + encoded + afterValue + raw.slice(projection.end);
-    },
+    unknownRules: object.keys.filter(key => !tableRuleNames.has(key)),
+    write: (fields: string[] | null) => fields || Object.hasOwn(object.rules, 'select')
+      ? object.writeRule('select', JSON.stringify(fields)) : object.raw,
   };
 }
 

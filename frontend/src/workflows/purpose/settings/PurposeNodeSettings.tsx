@@ -28,7 +28,9 @@ function NewEntryName({label, disabled, onAdd}: {
     setValue('');
   };
   return <div className="purpose-entry-name">
-    <input aria-label={label==='完成条件'?'新增完成条件':label+'名称'} placeholder={label==='完成条件'?'例如，核对总金额':'填写显示名称'} maxLength={label==='完成条件'?4000:120} value={value} disabled={disabled}
+    <input aria-label={label==='完成条件'?'新增完成条件':label+'名称'}
+      placeholder={label==='完成条件'?'例如，核对总金额':label==='输入端口'?'填材料名称，例如本月订单':'填结果名称，例如客户明细'}
+      maxLength={label==='完成条件'?4000:120} value={value} disabled={disabled}
       onChange={event => setValue(event.target.value)} onKeyDown={event => {
         if (event.key === 'Enter') {event.preventDefault(); add();}
       }} />
@@ -126,11 +128,11 @@ export function PurposeNodeSettings({node, graph, readOnly, portOptions, problem
           const focusSource = !!binding || (value === undefined && options.length > 0);
           const literalProblem = focusSource ? undefined : valueProblem;
           return <div className="purpose-setting-entry" key={name} data-purpose-config-input={name}>
-            <div className="purpose-setting-line"><span>输入 {index+1}</span><KindPicker label={`${title} 输入类型`} kind={kind} readOnly={readOnly}
+            <div className="purpose-setting-line"><span>材料</span><KindPicker label={`${title} 输入类型`} kind={kind} readOnly={readOnly}
               problem={kindProblem} problemId={problemId} onChange={next => updateInput(name, next, isFilePortKind(next) ? value : undefined, label)} />
               {remove(`输入 ${title}`, () => removeInput(name))}</div>
             <ValidationFieldMessage id={problemId} message={kindProblem} />
-            <input aria-label={`输入 ${index+1} 显示名`} placeholder="显示名" value={label ?? ''} maxLength={120} disabled={readOnly}
+            <input aria-label={`输入 ${index+1} 显示名`} placeholder={title} value={label ?? ''} maxLength={120} disabled={readOnly}
               {...invalidControl(labelProblem, problemId)} onChange={event => updateInput(name, kind, value, event.target.value)} />
             <ValidationFieldMessage id={problemId} message={labelProblem} />
             <div data-purpose-material>
@@ -140,7 +142,7 @@ export function PurposeNodeSettings({node, graph, readOnly, portOptions, problem
                 ? <WorkspaceFileField label={title} value={value} readOnly={readOnly} problem={literalProblem}
                   kind={kind==='image'&&usedAsMaterial?'image':undefined}
                   onChange={next => updateInput(name, kind, next, label)} />
-                : <><input aria-label={title} placeholder="填写值或连接上游" value={formatInputValue(value)} disabled={readOnly}
+                : <><input aria-label={title} placeholder="填写内容，或选择其他步骤的结果" value={formatInputValue(value)} disabled={readOnly}
                   {...invalidControl(literalProblem, problemId)} onChange={event => updateInput(name, kind, event.target.value || undefined, label)} />
                   <ValidationFieldMessage id={problemId} message={literalProblem} /></>)}
             </div>
@@ -158,10 +160,10 @@ export function PurposeNodeSettings({node, graph, readOnly, portOptions, problem
           const message = section === 'outputs' && entry === name ? problem?.message : undefined;
           const labelProblem = attribute === 'label' ? message : undefined;
           return <div className="purpose-setting-entry" key={name}>
-            <div className="purpose-setting-line"><span>输出 {index+1}</span><KindPicker label={`${title} 输出类型`} kind={kind} readOnly={readOnly}
+            <div className="purpose-setting-line"><span>结果</span><KindPicker label={`${title} 输出类型`} kind={kind} readOnly={readOnly}
               problem={labelProblem ? undefined : message} problemId={problemId} onChange={next => updateOutput(name, next, label)} />
               {remove(`输出 ${title}`, () => removeOutput(name))}</div>
-            <input aria-label={`输出 ${index+1} 显示名`} placeholder="显示名" value={label ?? ''} maxLength={120} disabled={readOnly}
+            <input aria-label={`输出 ${index+1} 显示名`} placeholder={title} value={label ?? ''} maxLength={120} disabled={readOnly}
               {...invalidControl(labelProblem, problemId)} onChange={event => updateOutput(name, kind, event.target.value)} />
             <ValidationFieldMessage id={problemId} message={message} />
           </div>;

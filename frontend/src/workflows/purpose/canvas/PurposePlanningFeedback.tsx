@@ -2,18 +2,18 @@ import {TOOLS} from '../../tools';
 import type {PurposePlanningIssue} from '../types';
 
 const stages = {
-  response: {title: 'AI 回复无法用于编排', next: '可以重新生成，或手工添加步骤。'},
-  parameters: {title: '建议中的步骤参数有误', next: '补充各项操作需要的设置，再重新生成。'},
-  ports: {title: '建议中的输入或输出有误', next: '说明相关步骤需要的材料和应交出的结果，再重新生成。'},
+  response: {title: 'AI 暂未给出可执行步骤', next: '可以重新生成，或自行添加步骤。'},
+  parameters: {title: '建议中的步骤设置需要检查', next: '补充各项操作需要的设置，再重新生成。'},
+  ports: {title: '建议中的材料或结果需要检查', next: '说明相关步骤需要的材料和应交出的结果，再重新生成。'},
   dependencies: {title: '建议中的连线或执行顺序有误', next: '说明相关步骤的先后顺序和结果去向，再重新生成。'},
 };
 
 const graphSections = {
-  bindings: '数据连线', order: '顺序连线', input_map: '材料来源', output_map: '结果来源',
+  bindings: '材料连接', order: '运行顺序', input_map: '材料来源', output_map: '结果来源',
   evidence: '完成依据', deliverables: '交付物',
 };
 const stepFields = {
-  tool: '操作', capability: '应用', inputs: '输入参数', output: '输出结果', outputs: '输出端口',
+  tool: '操作', capability: '应用', inputs: '材料与设置', output: '结果', outputs: '结果',
   task: '操作要求', instruction: '处理要求', completion: '完成条件',
 };
 
@@ -37,8 +37,8 @@ function graphPosition(path: (string | number)[], nested = false): string | unde
   if (typeof section !== 'string' || !Object.hasOwn(graphSections, section)) return;
   const label = graphSections[section as keyof typeof graphSections];
   const unit = section === 'bindings' || section === 'order' ? '条' : '项';
-  const endpoint = section === 'bindings' && field === 'source' && property === 'output' ? ' · 来源输出'
-    : section === 'bindings' && field === 'target' && property === 'input' ? ' · 目标输入' : '';
+  const endpoint = section === 'bindings' && field === 'source' && property === 'output' ? ' · 使用哪个结果'
+    : section === 'bindings' && field === 'target' && property === 'input' ? ' · 哪一步接收' : '';
   return `${scope}${number === null ? '' : `第 ${number} ${unit}`}${label}${endpoint}`;
 }
 

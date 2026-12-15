@@ -57,6 +57,8 @@ class RunRequest(WorkflowSelection):
     version: str = Field(pattern=r'^[0-9a-f]{64}$')
     request_id: uuid.UUID
     review_plan_changes: StrictBool = False
+    pause_before: tuple[Annotated[str, Field(pattern=r'^[A-Za-z][A-Za-z0-9_]{0,47}$')], ...] = Field(
+        default=(), max_length=12)
     options: RunOptions = Field(default_factory=RunOptions)
     metrics: EditingMetrics = Field(default_factory=EditingMetrics)
     goal_authorization: GoalAuthorization | None = None
@@ -85,6 +87,13 @@ class PausedEditPreviewRequest(FrozenModel):
     checkpoint_id: str = Field(min_length=1, max_length=100)
     workflow: PurposeWorkflowSpec
     layout: CanvasLayout = Field(default_factory=CanvasLayout)
+
+
+class PausedSuggestionRequest(PausedEditPreviewRequest):
+    request_id: uuid.UUID
+    local_only: StrictBool = False
+    node_id: str = Field(pattern=r'^[A-Za-z][A-Za-z0-9_]{0,47}$')
+    instruction: str = Field(min_length=1, max_length=2000)
 
 
 class PausedEditRequest(PausedEditPreviewRequest):

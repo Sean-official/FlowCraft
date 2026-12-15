@@ -49,6 +49,7 @@ async function pauseWhileReading(page:Page,request:APIRequestContext,name:string
     expect(receipt.status(),await receipt.text()).toBe(202);
     expect(await receipt.json()).toMatchObject({run_id,status:'PAUSING'});
     await expect(runStatus(page)).toHaveText('正在暂停');
+    await expect(page.getByRole('region',{name:'运行状态说明'})).toContainText('「核对材料」正在执行');
     await expect(action(page,'编辑计划')).toHaveCount(0);
     await expect(readFile(join(workspace,target))).rejects.toMatchObject({code:'ENOENT'});
   }finally{
@@ -98,6 +99,11 @@ test('reopens a paused run, cancels a draft, and applies a reviewed change to th
   await expect(reopened.getByRole('region',{name:'编辑暂停的计划'})).toBeVisible();
   await chooseSource(reopened,'read_source','replacement.txt');
   await action(reopened,'取消编辑').click();
+  const discard=reopened.getByRole('dialog',{name:'放弃这次计划修改？'});
+  await discard.getByRole('button',{name:'继续编辑'}).click();
+  await expect(reopened.getByTestId('task-read_source')).toContainText('replacement.txt');
+  await action(reopened,'取消编辑').click();
+  await discard.getByRole('button',{name:'放弃修改'}).click();
   await expect(runStatus(reopened)).toHaveText('已暂停');
   await expect(reopened.getByTestId('task-read_source')).toContainText('source.txt');
   expect((await report()).checkpoint_id).toBe(checkpoint.checkpoint_id);

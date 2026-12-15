@@ -6,6 +6,7 @@ import PurposeGraphView from './PurposeGraphView';
 import type {CardDetails, InlinePurposeGroup} from './graphModel';
 import PurposePlanningFeedback from './PurposePlanningFeedback';
 import {isCompletedNodeStatus, STATUS} from '../../../runs/types';
+import type {PausedCanvasMarks} from '../../../runs/plan/pausedPlanScope';
 import type {CanvasLayout, OutputRef, SubflowLayout} from '../../types';
 import {emptyPurposeSubflow, getSubflowCandidate, buildPurposeReview} from '../subflow';
 import {getBindingError} from '../graph';
@@ -35,6 +36,7 @@ type Props = {
   onDeliverable?: (source: OutputRef) => void;
   readOnly?: boolean;
   statuses?: PurposeRunProgress;
+  pausedMarks?: PausedCanvasMarks;
   revisedParents?: ReadonlySet<string>;
   preview?: PurposeCanvasPreview | null;
   planning?: string | null;
@@ -51,13 +53,13 @@ type Props = {
   onConfigurePurpose?: (nodeId: string) => void;
   requestFailure?: string | null;
   problem?: {nodeId?: string; stepId?: string} | null;
-  focus?: {nodeId?: string; stepId?: string; openSteps?: boolean} | null;
+  focus?: {nodeId?: string; stepId?: string; openSteps?: boolean; keyboard?: boolean} | null;
 };
 
 const noSteps = emptyPurposeSubflow();
 
 export default function PurposeCanvas({workflow, layout, selected, selectedStep, onSelect, onSelectStep, onReview, onChange,
-  onPositionsChange, onSubflowLayoutChange, onViewportChange, onInsert, onPickFile, readOnly, statuses, revisedParents, preview, planning, capabilities,
+  onPositionsChange, onSubflowLayoutChange, onViewportChange, onInsert, onPickFile, readOnly, statuses, pausedMarks, revisedParents, preview, planning, capabilities,
   onDeliverable, onPlan, onAdopt, onAdoptAndRun, onDiscard, onPreviewChange, onStepAdd, onMissingMaterial, onAddSource, onConfigureApplication, onConfigurePurpose,
   requestFailure, problem, focus}: Props) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -157,6 +159,7 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
       suggestionId: candidate ? preview?.suggestionId : undefined,
       selected: selectedStep?.nodeId === node.id ? selectedStep.stepId : readOnly && focus?.nodeId === node.id ? focus.stepId : undefined,
       statuses: candidate ? undefined : progress?.steps, problemNode: problem?.nodeId === node.id ? problem.stepId : undefined,
+      pausedMarks: pausedMarks?.subflows.get(node.id),
       readOnly: locked || busy || (!!candidate && !onPreviewChange), persist: !!node.subflow && !candidate && !busy,
       onChange: graph => {
         const mapped = 'input_map' in graph && Array.isArray(graph.input_map) ? (graph as PurposeSubflow).input_map : visible.input_map;
@@ -196,7 +199,8 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
   }
   const graphStates = {...statuses?.nodes, ...Object.fromEntries(Object.entries(statuses?.purposes || {}).map(([id, item]) => [id, item.status]))};
   return <PurposeGraphView graph={workflow} layout={layout} selected={selectedStep ? null : selected} onSelect={onSelect}
-    onSelectStep={onSelectStep} onPickFile={onPickFile} readOnly={locked} statuses={graphStates} details={details} groups={groups}
+    onSelectStep={onSelectStep} onPickFile={onPickFile} readOnly={locked} statuses={graphStates}
+    pausedMarks={pausedMarks?.nodes} details={details} groups={groups}
     onChange={graph => onChange?.({...workflow, ...graph})}
     portOptions={portOptions} onInsert={onInsert} onDeliverable={onDeliverable} problemNode={problem?.nodeId} focus={navigation}
     onPositionsChange={onPositionsChange} onSubflowLayoutChange={onSubflowLayoutChange}

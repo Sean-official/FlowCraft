@@ -1,8 +1,6 @@
 import {RotateCcw} from 'lucide-react';
-import {STATUS} from './types';
 import type {RunSummary} from './types';
-import {displayRunStatus} from './failures';
-import {runDate,runHistoryLabels} from './runLabels';
+import {runDate,runHistoryLabels,runHistoryStatus} from './runLabels';
 
 export default function RunHistorySelector({history, workflowId, scope, selected, disabled, onScope, onSelect, onRefresh}: {
   history: RunSummary[];
@@ -26,24 +24,22 @@ export default function RunHistorySelector({history, workflowId, scope, selected
   const visible = [...groups.values()].flat();
   return <section className="run-history-picker" aria-label="运行记录" data-testid="run-history">
     <div className="run-history-scope">
-      <label><span>范围</span><select aria-label="运行范围" value={project ? 'project' : 'workflow'} onChange={event=>onScope(event.target.value)}>
-        <option value="workflow" disabled={!workflowId}>当前工作流</option>
+      {workflowId&&history.length>0?<label><span>范围</span><select aria-label="运行范围" value={project ? 'project' : 'workflow'} disabled={disabled} onChange={event=>onScope(event.target.value)}>
+        <option value="workflow">当前工作流</option>
         <option value="project">项目全部运行</option>
-      </select></label>
-      <button type="button" className="icon-button" title="刷新运行记录" aria-label="刷新执行记录" disabled={disabled} onClick={onRefresh}><RotateCcw size={15}/></button>
+      </select></label>:<strong>项目运行记录</strong>}
+      <button type="button" className="icon-button" title="刷新运行记录" aria-label="刷新执行记录" disabled={disabled} onClick={onRefresh}><RotateCcw size={15} aria-hidden="true"/></button>
     </div>
-    <label><span>选择运行</span><select aria-label="选择运行" disabled={disabled||!visible.length}
+    {!!visible.length&&<label><span>选择运行</span><select id="run-history-select" aria-label="选择运行" disabled={disabled}
       value={visible.some(run=>run.run_id===selected) ? selected : ''} onChange={event=>onSelect(event.target.value)}>
-      <option value="" disabled>{visible.length ? '选择一条运行' : '尚无运行记录'}</option>
+      <option value="" disabled>选择一条运行</option>
       {[...groups].map(([date,items])=>{
         const labels=runHistoryLabels(items,false);
         return <optgroup key={date} label={date}>
-          {items.map(run=>{
-            const status=displayRunStatus(run.status,run.model_failure_kind);
-            return <option key={run.run_id} value={run.run_id}>{labels.get(run.run_id)} · {STATUS[status]||'状态未记录'}</option>;
-          })}
+          {items.map(run=><option key={run.run_id} value={run.run_id}>{labels.get(run.run_id)} · {runHistoryStatus(run)}</option>)}
         </optgroup>;
       })}
-    </select></label>
+    </select></label>}
+    {!visible.length&&!!history.length&&<p>当前工作流还没有运行记录。</p>}
   </section>;
 }

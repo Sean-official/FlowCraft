@@ -12,7 +12,7 @@ import {nodeArtifact} from '../../runs/types';
 import {TOOLS} from '../tools';
 import {workspacePathAfterChange} from '../../workspace/types';
 import {errorFailure} from '../../shared/failures';
-import {displayNodeStatus,modelRunFailure,runFailure as describeRunFailure} from '../../runs/failures';
+import {displayNodeStatus,modelRunFailure,requiresResultReview,runFailure as describeRunFailure} from '../../runs/failures';
 import type {ActiveFileRun,EditorWorkflow,Validation,WorkflowFileRef,WorkspaceWorkflow} from './types';
 import type {AuthoringScope,GoalNodeSpec,InputValue,NodeSpec,V3WorkflowSpec} from '../legacy/types';
 import type {Bootstrap,WorkspaceEntryAction,WorkspaceEntryChange} from '../../workspace/types';
@@ -789,11 +789,12 @@ export function useWorkflowEditor(){
     }finally{finish();}
   };
   const decide=async(allowed:boolean)=>{
-    if(!run?.pending_approval||run.format_retired||operationRef.current)return;
+    if(!run?.pending_approval||run.status!=='WAITING_APPROVAL'||run.format_retired||operationRef.current||cancelPendingRef.current)return;
     await continueRun(run.run_id,'approval',{version:run.version,action_digest:run.pending_approval.digest,allowed,decision_id:crypto.randomUUID()});
   };
   const resume=async(choice?:string,revised?:RunCheckpoint)=>{
-    if(!run?.checkpoint_id||run.format_retired||operationRef.current||cancelPendingRef.current)return;
+    if(!run?.checkpoint_id||run.format_retired||requiresResultReview(run)||operationRef.current||cancelPendingRef.current)return;
+    if(choice===undefined&&!['FAILED','PAUSED','INTERRUPTED'].includes(run.status))return;
     const binding=revised??{version:run.version,checkpoint_id:run.checkpoint_id};
     const decision=run.plan_decision;
     if(choice!==undefined&&(!decision||
@@ -815,7 +816,7 @@ export function useWorkflowEditor(){
     await continueRun(run.run_id,'resume',{...binding,request_id:request.requestId},true);
   };
   const save=()=>{
-    const filename=files.session.current.file?.filename||'flowcraft-workflow.workflow.json';
+    const filename=files.session.current.file?.filename||'FlowCraft.workflow';
     const value={workflow:editableWorkflow(),layout:editorLayout(),filename};
     const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
     const download=document.createElement('a');download.href=url;download.download=filename;download.click();URL.revokeObjectURL(url);

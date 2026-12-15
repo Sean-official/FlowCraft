@@ -26,7 +26,7 @@ export function getBindingError(graph: PurposeGraph, {source, target}: PurposeBi
   const consumer = graph.nodes.find(node => node.id === target.node);
   const output = producer && purposeOutputs(producer, options).find(port => port.name === source.output);
   const input = consumer && purposeInputs(consumer, options?.historical).find(port => port.name === target.input);
-  if (!input || input.connectable === false || !output) return '端口已不可用';
+  if (!input || input.connectable === false || !output) return '原来的材料或结果已不可用，请重新选择来源';
   if (!portAcceptsKind(output.kind, input, consumer.kind !== 'purpose')) {
     return `${input.label}需要${PURPOSE_PORT_LABELS[input.kind]}，来源是${PURPOSE_PORT_LABELS[output.kind]}`;
   }

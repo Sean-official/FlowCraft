@@ -1,5 +1,6 @@
 import {Check, CircleAlert, LoaderCircle, Pause, X} from 'lucide-react';
 import {purposeInputs} from '../../workflows/purpose/operationCatalog';
+import {describeTableFilter,readTableFilters,readTableSorts,readTableLimit,sortDirections,tableGrouping} from '../../workflows/purpose/tableRowRules';
 import {EXTRACTION_LABEL, purposeNodeDetail, purposeNodeTitle} from '../../workflows/purpose/nodeLabels';
 import type {
   PurposeGraphNode, PurposeOperation, PurposeTrace, PurposeWorkflowSpec,
@@ -8,7 +9,7 @@ import {
   formatJsonPath, parseJsonSelection, parseTableProjection,
 } from '../../workflows/purpose/extractionRules';
 import {displayNodeStatus} from '../failures';
-import {resolveExecutionStep, purposeSourceLabel, formatRecordGroupName, runToolLabel} from '../runLabels';
+import {resolveExecutionStep, purposeSourceLabel, formatRecordGroupName, runToolLabel, runWriteTarget, isManagedArtifactPath} from '../runLabels';
 import {isCompletedNodeStatus, STATUS, type Run, type TaskProgress} from '../types';
 import './execution-plan.css';
 
@@ -17,13 +18,15 @@ type Props = {
   schedule: string[];
   trace?: PurposeTrace;
   run?: Run;
+  canLocate?: (id: string) => boolean;
   onLocate?: (id: string) => void;
+  breakpoints?: {selected: ReadonlySet<string>; onChange: (id: string, checked: boolean) => void};
 };
 
 function indicator(state: string, index: number) {
   if (isCompletedNodeStatus(state)) return <Check size={14}/>;
   if (state === 'RUNNING') return <LoaderCircle size={14} className="spin"/>;
-  if (['WAITING_APPROVAL', 'NEEDS_REVIEW', 'INTERRUPTED'].includes(state)) return <Pause size={13}/>;
+  if (['PAUSED', 'WAITING_APPROVAL', 'NEEDS_REVIEW', 'INTERRUPTED'].includes(state)) return <Pause size={13}/>;
   if (state === 'CANCELLED' || state === 'REJECTED') return <X size={14}/>;
   if (!['PENDING', 'BLOCKED', 'QUEUED'].includes(state)) return <CircleAlert size={14}/>;
   return index + 1;
@@ -50,8 +53,19 @@ function stepMaterials(workflow:PurposeWorkflowSpec,owner:PurposeGraphNode|undef
 function extractionParameters(operation:PurposeOperation|undefined) {
   if(!operation||operation.kind!==undefined)return undefined;
   if(operation.tool==='data.transform'){
-    const fields=parseTableProjection(operation.inputs.rules)?.fields;
-    return fields?.length?`保留字段 · ${fields.join('、')}`:undefined;
+    const rules=parseTableProjection(operation.inputs.rules);
+    if(!rules)return '此步骤使用高级处理规则，可在节点配置中核对。';
+    const filters=readTableFilters(rules);
+    const sorts=readTableSorts(rules);
+    const limit=readTableLimit(rules);
+    return [
+      filters?.length&&`筛选 · ${filters.map(item=>describeTableFilter(item.draft)).join('，且 ')}`,
+      tableGrouping(rules),
+      sorts?.length&&`排序 · ${sorts.map(({draft})=>draft.column+' '+sortDirections[draft.direction]).join('、')}`,
+      limit&&`最多 ${limit} 行`,
+      rules.fields?.length&&`保留字段 · ${rules.fields.join('、')}`,
+      (filters===null||sorts===null||limit===null)&&'包含高级处理规则，请在节点配置中核对。',
+    ].filter(Boolean).join('。');
   }
   if(operation.tool==='json.select'){
     const selection=parseJsonSelection(operation.inputs.selection);
@@ -77,7 +91,7 @@ function GoalChecklist({progress}: {progress:TaskProgress}) {
 
 // A card may span several scheduled operations. Keep the execution IDs for progress and
 // resolve descriptions against the frozen authoring graph, including after a revision.
-export default function ExecutionPlan({workflow, schedule, trace, run, onLocate}: Props) {
+export default function ExecutionPlan({workflow, schedule, trace, run, canLocate, onLocate, breakpoints}: Props) {
   const steps = schedule.map((id,index) => {
     const added = run?.plan_revisions?.find(change => !change.superseded && change.added_steps.includes(id));
     const swapped = run?.plan_revisions?.find(change => !change.superseded && change.node_id === id && change.replacement_tool);
@@ -89,9 +103,11 @@ export default function ExecutionPlan({workflow, schedule, trace, run, onLocate}
     const description=swapped?.reason ?? (added ? (added.method==='json.select'&&added.selected ? `从「${formatRecordGroupName(added.selected)}」取出表格` : '')
       : operation ? purposeNodeDetail(operation) : '');
     const materials=operation&&!added&&!run?stepMaterials(workflow,owner,operation):[];
-    const detail=materials.some(material=>material.endsWith(' · '+description))?'':description;
+    const detail=materials.some(material=>material.endsWith(' · '+description)||material.endsWith('/'+description))?'':description;
     const parameters=!added&&!swapped&&extractionParameters(operation);
-    const target = !added&&operation?.kind !== 'content' && operation?.inputs.target;
+    const authoredTarget = !added&&operation?.kind !== 'content' && operation?.inputs.target;
+    const projectTarget=typeof authoredTarget==='string'&&!isManagedArtifactPath(authoredTarget)?authoredTarget:undefined;
+    const target = run ? runWriteTarget(run,id)??projectTarget : projectTarget;
     const checks = owner?.kind === 'purpose' && !added
       ? Object.entries(trace?.purposes[owner.id]?.evidence ?? {})
         .filter(([, ref]) => ref.node === id).map(([key]) => owner.completion[key]) : [];
@@ -102,31 +118,39 @@ export default function ExecutionPlan({workflow, schedule, trace, run, onLocate}
     return {id,label,detail,status,checks,target,materials,parameters,parent:owner?.kind==='purpose'?purposeNodeTitle(owner):null};
   });
   const completed = steps.filter(step => isCompletedNodeStatus(step.status)).length;
+  const remainingStops=run&&!['SUCCEEDED','CANCELLED','REJECTED','BUDGET_EXCEEDED','CONFLICT'].includes(run.status)?run.pause_before:undefined;
   const title = run ? '步骤进度' : '执行计划';
   return <section className="execution-plan" aria-label={title}>
-    <header><h3>{run ? title : workflow.name || title}</h3><span>{run ? completed + '/' : ''}{steps.length} 步</span></header>
-    {!run && <p>按依赖推进，就绪的分支可能先执行。遇到需要确认的计划调整，整次运行会暂停并保留已完成的结果。</p>}
+    <header><h3>{title}</h3><span>{run ? completed + '/' : ''}{steps.length} 步</span></header>
+    {!run && <p>材料就绪的分支可能先执行。需要你决定时，系统会暂停并保留进度。</p>}
     <ol>
       {steps.map(({id,label,detail,parent,checks,target,materials,parameters,status}, index) => {
-        const current = status === 'RUNNING' || status === 'NEEDS_REVIEW' || status === 'WAITING_APPROVAL';
+        const current = ['RUNNING', 'PAUSED', 'NEEDS_REVIEW', 'UNKNOWN', 'WAITING_APPROVAL', 'INTERRUPTED'].includes(status);
         const duplicate=steps.some(step=>step.id!==id&&step.label===label&&step.parent===parent);
+        const stepName=[parent,duplicate?`第 ${index+1} 步`:null,label].filter(Boolean).join(' · ');
         return <li key={id} data-state={status} aria-current={current ? 'step' : undefined}>
           <span className="plan-marker" aria-hidden="true">{indicator(status, index)}</span>
           <div>
             {parent && <small>{parent}</small>}
-            {onLocate ? <button type="button" onClick={() => onLocate(id)} title="在画布中定位">{label}</button> : <strong>{label}</strong>}
+            {onLocate && (!canLocate || canLocate(id)) ? <button type="button" onClick={() => onLocate(id)} title="在画布中定位">{label}</button> : <strong>{label}</strong>}
             {duplicate&&<small>第 {index+1} 步</small>}
             {detail&&detail!==label&&<p>{detail}</p>}
             {materials.map((material,index)=><small key={index}>{material}</small>)}
             {parameters&&<small>{parameters}</small>}
             {typeof target === 'string' && target && <small>保存到 · <code>{target}</code></small>}
             {!run && checks.map((check,i) => <small key={i}>核验 · {check}</small>)}
+            {breakpoints&&<label className="plan-breakpoint">
+              <input type="checkbox" checked={breakpoints.selected.has(id)} aria-label={`执行此步前暂停 · ${stepName}`}
+                onChange={event => breakpoints.onChange(id,event.target.checked)}/>执行此步前暂停
+            </label>}
+            {remainingStops?.includes(id)&&!isCompletedNodeStatus(status)&&<small className="planned-breakpoint">
+              <Pause size={12} aria-hidden="true"/>执行此步前暂停
+            </small>}
           </div>
           {run && <span className="plan-step-state">{STATUS[status] ?? '状态未记录'}</span>}
         </li>;
       })}
     </ol>
-    {!run && !!workflow.deliverables.length && <footer>交付 · {workflow.deliverables.map(item => item.name).join('、')}</footer>}
     {run?.task_progress && <GoalChecklist progress={run.task_progress}/>}
   </section>;
 }

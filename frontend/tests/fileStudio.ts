@@ -7,7 +7,6 @@ export const action=(page:Page,name:string)=>page.getByRole('button',{name,exact
 export const canvas=(page:Page)=>page.getByTestId('workflow-canvas');
 export const title=(page:Page)=>page.locator('.workflow-title h1');
 export const tree=(page:Page)=>page.getByRole('region',{name:'工作流文件',exact:true});
-export const materials=(page:Page)=>page.getByRole('region',{name:'工作目录文件',exact:true});
 
 export async function showTab(page:Page,name:'工作流配置'|'节点配置'|'运行') {
   const details=action(page,'流程详情');
@@ -19,10 +18,9 @@ export async function showTab(page:Page,name:'工作流配置'|'节点配置'|'�
 export async function showFiles(page:Page) {
   const sidebar=action(page,'项目侧栏');
   if(await sidebar.getAttribute('aria-expanded')==='false')await sidebar.click();
-  const all=action(page,'全部文件');
-  await expect(all.or(materials(page))).toBeVisible();
-  if(await all.isVisible())await all.click();
-  await expect(materials(page)).toBeVisible();
+  const expand=action(page,'展开项目');
+  if(await expand.isVisible())await expand.click();
+  await expect(tree(page)).toBeVisible();
 }
 
 export async function addFixed(page:Page,name:string,scope?:string) {
@@ -41,7 +39,7 @@ export async function savedFile(page:Page,request:APIRequestContext) {
   const base=new URL(page.url()).pathname;
   const bootstrap=await (await request.get(`${base}api/bootstrap`)).json();
   const path=await title(page).getAttribute('title');
-  expect(path).toMatch(/\.workflow\.json$/);
+  expect(path).toMatch(/\.workflow(?:\.json)?$/i);
   return {path:path!, bootstrap, document:JSON.parse(await readFile(join(bootstrap.workspace,path!),'utf8'))};
 }
 

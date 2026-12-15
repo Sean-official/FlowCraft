@@ -1,17 +1,11 @@
 import {useState, type Ref} from 'react';
 import {AlertTriangle, LoaderCircle, Play, ScanLine} from 'lucide-react';
-import {isGoalNode} from '../../workflows/legacy/types';
 import {EXTRACTION_LABEL} from '../../workflows/purpose/nodeLabels';
 import {PlanEvidence} from './PlanEvidence';
-import {modelRunFailure} from '../failures';
-import {formatRecordGroupName, resolveRunStep} from '../runLabels';
+import {modelRunFailure,runReviewNode} from '../failures';
+import {formatRecordGroupName, resolveRunStep, runWriteTarget} from '../runLabels';
 import type {PlanDecision, Run} from '../types';
 import './run-review.css';
-
-function reviewStep(run: Run) {
-  return resolveRunStep(run, run.plan_decision?.node_id || modelRunFailure(run)?.node_id || run.failure?.node_id
-    || Object.keys(run.nodes).find(node => run.nodes[node] === 'NEEDS_REVIEW'));
-}
 
 function PlanChoice({options, methods, counts, step, busy, onChoose}: {
   options:string[]; methods:PlanDecision['option_methods']; counts:PlanDecision['option_counts'];
@@ -56,7 +50,7 @@ function PlanChoice({options, methods, counts, step, busy, onChoose}: {
   </form>;
 }
 
-export default function RunReviewPanel({run, heading, hasResults, busy, continuing, onContinue, onChoose, retryUnknown, onLocateStep}: {
+export default function RunReviewPanel({run, heading, hasResults, busy, continuing, onContinue, onChoose, retryUnknown, canLocate, onLocateStep}: {
   run: Run;
   heading: Ref<HTMLHeadingElement>;
   hasResults: boolean;
@@ -65,19 +59,20 @@ export default function RunReviewPanel({run, heading, hasResults, busy, continui
   onContinue?: () => void;
   onChoose?: (choice:string)=>void;
   retryUnknown?: boolean;
-  onLocateStep?: (id: string) => void;
+  canLocate: (id: string) => boolean;
+  onLocateStep: (id: string) => void;
 }) {
-  const step = reviewStep(run);
+  const step = resolveRunStep(run,runReviewNode(run));
+  const locate = step && canLocate(step.id) ? step : null;
   const model = modelRunFailure(run);
-  const compiled = run.workflow?.nodes.find(node => node.id === step?.id);
-  const target = compiled && !isGoalNode(compiled) ? compiled.inputs.target : undefined;
+  const target = runWriteTarget(run,step?.id);
   const decision = run.plan_decision;
 
   return <section className="run-review" aria-labelledby="run-review-title"
     data-model-failed={model && model.kind !== 'outcome_unknown' ? '' : undefined}>
     <AlertTriangle size={18} aria-hidden="true"/>
     <div className="run-review-content">
-      <h3 id="run-review-title" ref={heading} tabIndex={-1}>{decision?'运行计划需要你的决定':model?.title || '本次运行需要核对'}</h3>
+      <h3 id="run-review-title" ref={heading} tabIndex={-1}>{decision?'运行计划需要你的决定':model?.title || '核对操作结果'}</h3>
       {step && <p className="run-review-step">{step.label}</p>}
       {decision ? <>
         <p>{decision.reason}</p>
@@ -106,17 +101,18 @@ export default function RunReviewPanel({run, heading, hasResults, busy, continui
           : '保留已完成的步骤和结果，从失败的步骤继续。'}</p>
           : hasResults && <p>可以使用下方已完成的步骤结果。</p>}
       </> : <>
-        <p>系统无法确认操作结果，已暂停后续步骤。</p>
-        {typeof target === 'string' && target && <p>核对目标 <strong>{target}</strong></p>}
-        <p>{typeof target === 'string' && target ? '请打开目标文件，核对实际内容是否已发生预期变化。' : '请对照当次运行的步骤和能找到的结果，核对操作是否已经产生效果。'}若仍无法确认，请保留本次记录并联系项目维护者。</p>
+        <p>此操作可能已产生效果，后续步骤已停止。</p>
+        {target && <p>核对目标 <strong>{target}</strong></p>}
+        <p>{target ? '请先打开目标文件，核对实际内容是否已有预期变化。' : '请对照当次运行的步骤和现有结果，核对操作是否已产生效果。'}保留本次运行记录和相关文件。</p>
+        <p>确认前不要重试或另开运行。结果仍不明确时，请联系项目维护者核对。</p>
       </>}
-      {(onContinue || (step && onLocateStep)) && <div className="run-review-actions">
+      {(onContinue || locate) && <div className="run-review-actions">
         {onContinue && <button type="button" className="button primary" disabled={busy} aria-describedby="model-continue-description"
           aria-haspopup={retryUnknown ? 'dialog' : undefined} onClick={onContinue}>
           {continuing ? <LoaderCircle size={14} className="spin" aria-hidden="true"/> : <Play size={14} aria-hidden="true"/>}
           {retryUnknown ? '重新生成并继续' : '继续此运行'}
         </button>}
-        {step && onLocateStep && <button type="button" className="button secondary" onClick={() => onLocateStep(step.id)}>
+        {locate && <button type="button" className={`button ${decision||model?'secondary':'primary'}`} onClick={() => onLocateStep(locate.id)}>
           <ScanLine size={14} aria-hidden="true"/>在画布中定位步骤
         </button>}
       </div>}

@@ -157,8 +157,8 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
   return <div className="purpose-settings" role={sectionProblem ? 'group' : undefined} {...invalidSection(sectionProblem, problemId)}>
     <ValidationFieldMessage id={problemId} message={sectionProblem} />
     {!node.kind && !historical && <p className="section-hint">{TOOLS[tool].description}</p>}
-    {!node.kind&&!historical&&<details><summary>业务节点目标</summary>
-      <label>业务名称<input value={node.name||''} placeholder={defaultOperationTitle(node)} maxLength={120} disabled={readOnly}
+    {!node.kind&&!historical&&<details><summary>步骤名称和预期结果</summary>
+      <label>步骤名称<input value={node.name||''} placeholder={defaultOperationTitle(node)} maxLength={120} disabled={readOnly}
         onChange={event=>onChange({...node,name:event.target.value||undefined})}/></label>
       <label>预期结果<textarea value={node.goal||''} placeholder={TOOLS[tool].description} rows={3} maxLength={4000}
         disabled={readOnly} onChange={event=>onChange({...node,goal:event.target.value||undefined})}/></label>
@@ -166,7 +166,7 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
     {!node.kind&&!historical&&<OperationModePicker node={node} graph={graph} subflow={subflow} parent={parent}
       outerGraph={outerGraph} readOnly={readOnly} onChange={onChange}/>}
     {node.kind === 'computer' && <>
-      <label className="parameter">后台应用能力
+      <label className="parameter">要操作的应用
         <select value={node.capability} disabled={readOnly} {...invalidControl(capabilityProblem, problemId)} onChange={event => {
           const capability = capabilities?.find(item => item.id === event.target.value);
           onChange({...node, capability: event.target.value, output: capability ? {kind: capability.output_kind, format: capability.format} : node.output});
@@ -233,9 +233,11 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
       const editMode = textEditing && input.name === 'mode';
       const parameter = extensionParameter(tool,input.name);
       const declaredChoices = parameter?.choices && Object.fromEntries(parameter.choices.map(value=>[value,value]));
-      const choices = editMode ? {replace:'替换唯一匹配',append:'追加到末尾'} : analysis ? analysisModes : pageCount ? pageCounts : imageFormat ? imageFormats : partialPack ? partialArchive : declaredChoices;
+      const chart = tool === 'data.chart' && input.name === 'chart_type';
+      const choices = editMode ? {replace:'替换唯一匹配',append:'追加到末尾'} : analysis ? analysisModes : pageCount ? pageCounts :
+        imageFormat ? imageFormats : partialPack ? partialArchive : chart ? {bar:'条形图',pie:'饼图'} : declaredChoices;
       const stored = node.inputs[input.name];
-      const value = formatInputValue(stored) || parameter?.default || (pageCount ? '0' : imageFormat ? 'png' : partialPack ? 'no' : '');
+      const value = formatInputValue(stored) || parameter?.default || (pageCount ? '0' : imageFormat ? 'png' : partialPack ? 'no' : chart ? 'bar' : '');
       const outdated = !!choices && !!value && !Object.hasOwn(choices, value);
       const multiline = field.type === 'textarea' || (tool === 'text.write' && input.name === 'body');
       const message = problemField === input.name ? problem?.message : undefined;
@@ -275,8 +277,6 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
             {columnMapping && <small>{tool.startsWith('data.')
               ? '任意 JSON 记录需要设置列映射。CSV、XLSX 或处理后记录可留空。'
               : '指定记录数组的位置和每列对应的字段。若来源本身是记录数组，可省略 records_path。'}</small>}
-            {tool === 'data.transform' && input.name === 'rules' &&
-              <small>按 types、where、group、sort、select 的顺序处理。留空时保留来源的列与数据。</small>}
             <ValidationFieldMessage id={problemId} message={literalProblem} /></>))}
       </div>;
       if (!historical && columnMapping && !binding && !mapped && !stored && !message) {

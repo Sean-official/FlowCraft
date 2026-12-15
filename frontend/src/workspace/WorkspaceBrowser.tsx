@@ -6,6 +6,7 @@ import type {WorkspaceFilters} from './WorkspaceControls';
 import {errorFailure} from '../shared/failures';
 import FailurePanel from '../shared/FailurePanel';
 import WorkspaceTree from './WorkspaceTree';
+import {isWorkflowFile,workflowFilename} from './workflowNames';
 import type {WorkspaceTreeProps} from './WorkspaceTree';
 import type {Failure} from '../shared/failures';
 import type {WorkspaceEntry,WorkspaceView} from './types';
@@ -126,7 +127,7 @@ function WorkspaceDialog({open,root,initialDirectory,initialFilename,currentWork
   };
 
   const name=filename.trim();
-  const fileName=name.toLowerCase().endsWith('.json')?name:name+'.json';
+  const fileName=workflowFilename(name);
   const invalidName=!name||/[\/\\]/.test(name);
   const navigationDisabled=loading||documentBusy;
   return <div className="workspace-overlay" onClick={()=>{if(!documentBusy)onClose?.();}}>
@@ -138,7 +139,7 @@ function WorkspaceDialog({open,root,initialDirectory,initialFilename,currentWork
           <X size={20}/>
         </button>
       </header>
-      <div className="workspace-root"><span>固定工作目录</span><code>{view?.root||root}</code></div>
+      <div className="workspace-root"><span>当前项目</span><code title={view?.root||root}>{(view?.root||root).split(/[\\/]/).filter(Boolean).at(-1)||'项目根目录'}</code></div>
       <nav className="workspace-breadcrumbs" aria-label="目录路径">
         <button onClick={()=>navigate('')} disabled={navigationDisabled} aria-current={path===''?'location':undefined}>工作目录</button>
         {pieces.map((piece,index)=><span key={index}>
@@ -173,7 +174,7 @@ function WorkspaceDialog({open,root,initialDirectory,initialFilename,currentWork
                     if(entry.kind==='directory'){navigate(entry.path);return;}
                     setSelected(entry);setDocumentFailure(null);
                   }}>
-                  {entry.kind==='directory'?<Folder size={16}/>:entry.name.toLowerCase().endsWith('.workflow.json')?<Workflow size={16}/>:<File size={16}/>}
+                  {entry.kind==='directory'?<Folder size={16}/>:isWorkflowFile(entry.name)?<Workflow size={16}/>:<File size={16}/>}
                   <span>{entry.name}</span>{entry.kind==='directory'&&<ChevronRight size={13}/>}
                 </button></td>
                 <td>{entry.kind==='directory'?'文件夹':'文件'}</td><td>{size(entry.size)}</td>
@@ -189,7 +190,7 @@ function WorkspaceDialog({open,root,initialDirectory,initialFilename,currentWork
           onClick={()=>{if(view?.next_cursor)void load(path,filters,[...pages,view.next_cursor]);}}>下一页</button>
       </div>}
       {selected&&<WorkspaceFileSelection key={selected.path} path={selected.path} busy={documentBusy}
-        onOpen={onOpenWorkflow&&!onSaveWorkflow&&selected.name.toLowerCase().endsWith('.json')
+        onOpen={onOpenWorkflow&&!onSaveWorkflow&&isWorkflowFile(selected.name)
           ?()=>void workOnFile(onOpenWorkflow,selected.path):undefined}/>}
       {onSaveWorkflow&&<form className="workspace-file-selection" onSubmit={event=>{
         event.preventDefault();
@@ -197,11 +198,11 @@ function WorkspaceDialog({open,root,initialDirectory,initialFilename,currentWork
       }}>
         <label htmlFor="workspace-workflow-filename">工作流文件名</label>
         <div><input id="workspace-workflow-filename" value={filename} onChange={event=>setFilename(event.target.value)} maxLength={240}
-          placeholder="workflow.json" disabled={documentBusy}/>
+          placeholder="工作流名称.workflow" disabled={documentBusy}/>
           <button disabled={!view||loading||!!failure||invalidName||documentBusy}>保存工作流文件</button></div>
       </form>}
       {documentFailure&&<FailurePanel failure={documentFailure} alert/>}
-      <footer>通过启动脚本重新选择文件夹可切换工作空间。</footer>
+      <footer>{onSaveWorkflow?'只保存工作流和画布布局。未填写扩展名时会自动加上 .workflow。':'只能查看当前项目中的文件。'}</footer>
     </section>
   </div>;
 }

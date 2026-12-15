@@ -119,5 +119,12 @@
 .workspace-image-thumbnail img { max-height: 96px; }
 .workspace-image-thumbnail + dialog h3 { overflow-wrap: anywhere; }
 .authorization-actions { display: flex; justify-content: flex-end; gap: 7px; }
+.goal-authorization .studio-layer-body { scroll-padding-bottom: 72px; }
+.goal-authorization .authorization-actions {
+  position: sticky; bottom: -14px; z-index: 1; background: var(--surface);
+  margin: 0 -16px -14px; padding: 10px 16px; align-items: center; flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+}
+.goal-authorization .authorization-actions span { margin-right: auto; color: var(--muted); font-size: 13px; }
 .model-retry-dialog .studio-layer-body > p { margin: 0 0 14px; line-height: 1.65; }
 .workspace-file-selection > button { margin-top: 5px; }

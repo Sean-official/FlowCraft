@@ -194,6 +194,19 @@ def _sse_lines(chunks):
         yield None
 
 
+def _local_model_settings(root: Path, *, names=None):
+    local = {}
+    path = root / ".env.local"
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if names is None or key in names:
+                    local[key] = value.strip().strip("\"'")
+    return local
+
+
 @dataclass(frozen=True)
 class ModelSettings:
     api_key: str = field(repr=False)
@@ -215,13 +228,7 @@ class ModelSettings:
 
     @classmethod
     def load(cls, root: Path, *, role: ModelRole = "default") -> "ModelSettings":
-        local = {}
-        path = root / ".env.local"
-        if path.is_file():
-            for line in path.read_text(encoding="utf-8-sig").splitlines():
-                if line.strip() and not line.lstrip().startswith("#") and "=" in line:
-                    key, value = line.split("=", 1)
-                    local[key.strip()] = value.strip().strip("\"'")
+        local = _local_model_settings(root)
         def value(name, default=""):
             return os.environ.get(name, local.get(name, default))
         try:

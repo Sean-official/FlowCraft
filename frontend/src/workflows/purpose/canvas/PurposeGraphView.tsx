@@ -29,7 +29,7 @@ const noGroups: NonNullable<GraphViewProps['groups']> = {};
 
 const fitOptions = {padding:.16,maxZoom:1};
 
-function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,groups=noGroups,
+function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions,details,groups=noGroups,
   onChange,onSelect,onSelectStep,onInsert,onDeliverable,onPickFile,onPositionsChange,onSubflowLayoutChange,onViewportChange,problemNode,focus}:GraphViewProps){
   const element=useRef<HTMLDivElement>(null);
   const [armed,setArmed]=useState<ConnectionSource|null>(null);
@@ -59,7 +59,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
   const fallback=useMemo(()=>positionNodes(graph,false),[graph]);
   const mainEdges=useMemo(()=>buildGraphEdges(graph,undefined,portOptions),[graph,portOptions]);
   const main=buildCanvasNodes(graph,mainEdges,selected,readOnly,portOptions,statuses,problemNode,
-    {...fallback,...layout?.positions,...duringDrag},details);
+    {...fallback,...layout?.positions,...duringDrag},details,pausedMarks);
   const nodeMap=new Map(main.map(node=>[node.id,node]));
   const rects=new Map(main.map(node=>[node.id,getNodeRect(node.position,node,sizes)]));
   const obstacles=[...rects.values()];
@@ -76,7 +76,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
     const plan={...basePositions,...preview};
     const drawn=buildGroupEdges(group,parent,portOptions);
     const steps=buildCanvasNodes(group.graph,drawn,group.selected,readOnly||group.readOnly,portOptions,group.statuses,
-      group.problemNode,plan,undefined,parent,group.baseline);
+      group.problemNode,plan,undefined,group.pausedMarks,parent,group.baseline);
     const footprint=steps.map(node=>getNodeRect(node.position,node,sizes));
     const width=Math.max(354,...footprint.map(box=>box.x+box.width+GROUP_PADDING));
     const height=Math.max(steps.length?245:132,...footprint.map(box=>box.y+box.height+GROUP_PADDING));
@@ -127,7 +127,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
     return ()=>cancelAnimationFrame(frame);
   },[savedViewport,view,canvasWidth,nodesMeasured,focus?.nodeId,structure]);
 
-  function reveal(parent:string,step?:string,openGroup=false){
+  function reveal(parent:string,step?:string,openGroup=false,locate=false){
     const {rects}=currentScene.current;
     const panel=element.current;
     const node=rects.get(parent);
@@ -148,13 +148,17 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
     // Fit the group when it only needs a modest zoom reduction. On very large
     // graphs keep the selected step legible and use the visible toolbar above.
     const fitZoom=box?Math.min(width/box.width,height/box.height):viewport.zoom;
-    const zoom=box&&fitZoom>=Math.min(.55,viewport.zoom)?Math.min(viewport.zoom,fitZoom):viewport.zoom;
+    const selected=hot??node;
+    const readableZoom=Math.min(1,width/selected.width,Math.max(.8,height/selected.height));
+    const zoom=locate?Math.max(viewport.zoom,readableZoom)
+      :box&&fitZoom>=Math.min(.55,viewport.zoom)?Math.min(viewport.zoom,fitZoom):viewport.zoom;
     const fits=(rect:Rect)=>rect.width*zoom<=width&&rect.height*zoom<=height;
     const combined=box?getCanvasBounds([node,box]):node;
     const leading=box&&{x:box.x,y:box.y,width:Math.min(box.width,width/zoom),height:Math.min(box.height,height/zoom)};
-    const target=fits(combined)?combined:hot||(box&&fits(box)?box:leading)||node;
+    const target=locate?selected:fits(combined)?combined:hot||(box&&fits(box)?box:leading)||node;
     const shift=(current:number,start:number,end:number,min:number,max:number)=>{
       if((end-start)*zoom>max-min)return min-start*zoom;
+      if(locate)return (min+max-(start+end)*zoom)/2;
       if(start*zoom+current<min)return min-start*zoom;
       if(end*zoom+current>max)return max-end*zoom;
       return current;
@@ -173,8 +177,17 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
     if(!focus?.nodeId||!view.viewportInitialized||(focus.openSteps||focus.stepId)&&!focusedGroup)return;
     const parent=focus.nodeId;
     let second=0;
-    const frame=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>
-      revealRef.current(parent,focus.stepId,!!(focus.openSteps||focus.stepId)));});
+    const frame=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>{
+      revealRef.current(parent,focus.stepId,!!(focus.openSteps||focus.stepId),focus.keyboard);
+      if(focus.keyboard){
+        const id=focus.stepId?canvasNodeId(focus.stepId,parent):parent;
+        const node=element.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
+        if(node){
+          element.current?.scrollIntoView({block:'nearest'});
+          node.focus({preventScroll:true});
+        }
+      }
+    });});
     return ()=>{cancelAnimationFrame(frame);cancelAnimationFrame(second);};
   },[focus,focusedGroup,view.viewportInitialized]);
 
@@ -343,7 +356,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
             onViewportChange?.(position);
           }
         }}
-        ariaLabelConfig={{'node.a11yDescription.default':'Enter 选中节点。用 Tab 定位到连线端口。'}}>
+        ariaLabelConfig={{'node.a11yDescription.default':'按 Enter 选择步骤，按 Tab 浏览材料、结果和其他操作。'}}>
         <Background gap={18} size={1}/>
         <Controls showInteractive={false} aria-label="画布缩放"/>
       </ReactFlow>
@@ -359,12 +372,12 @@ function Canvas({graph,layout,selected,readOnly,statuses,portOptions,details,gro
         }} />}
     </div>}
     {!readOnly&&armed&&<div className="purpose-graph-notice" role="status">
-      {armed.type==='data'?'选择匹配的输入端口':'选择后续节点'}
+      {armed.type==='data'?'请选择接收此结果的材料项':'请选择接下来要运行的步骤'}
       <button type="button" className="purpose-icon-button" aria-label="取消连线" onClick={()=>setArmed(null)}><X size={15}/></button>
     </div>}
     {!readOnly&&edge?.deletable&&<div className="purpose-graph-notice">
       <button type="button" className="button secondary" onClick={()=>removeEdge(edge)}><Trash2 size={14}/>
-        {edge.data?.type==='order'?'移除手工顺序':'移除数据连线'}</button>
+        {edge.data?.type==='order'?'移除此运行顺序':'断开此材料来源'}</button>
     </div>}
   </div>;
 }

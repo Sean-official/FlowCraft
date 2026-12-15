@@ -53,6 +53,10 @@ class RunState(TypedDict):
 class ManualPause(RuntimeError):
     """The next graph node has made no tool or ledger calls."""
 
+    def __init__(self, before_step=None):
+        super().__init__()
+        self.before_step = before_step
+
 
 def read_artifact(policy, resource):
     path = policy.scoped(resource)
@@ -86,14 +90,17 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
     material_cache = {}
     contracts = (manifest or {}).get('purpose_workflow', {}).get('agents', {})
     can_reuse = deliveries is not None and 'purpose_workflow' in manifest and bool(manifest.get('workflow_id'))
+    breakpoints = set(control.breakpoint_report()['pause_before']) if control is not None else set()
     for node_id in validated.order:
         def execute(state, current_id=node_id):
-            if current_id in state.get('plan_blocks', {}):
+            blocks = state.get('plan_blocks', {})
+            if current_id in blocks:
                 raise revisions.PlanDecisionRequired()
-            if control and not state.get('plan_blocks') and control.setting('pause_requested'):
+            at_breakpoint = current_id in breakpoints
+            if control and (at_breakpoint or (not blocks and control.setting('pause_requested'))):
                 # The preceding graph superstep committed with synchronous durability.
                 control.check()
-                raise ManualPause()
+                raise ManualPause(current_id if at_breakpoint else None)
             node = nodes[current_id]
             goal = isinstance(node, GoalNodeSpec)
             reuse_key, reused_from = None, None
@@ -548,6 +555,8 @@ def snapshot_report(manifest, snapshot, ledger, error_type=None):
               'outputs': snapshot.values.get('outputs', {}), 'next_nodes': list(snapshot.next),
               'checkpoint_id': snapshot.config.get('configurable', {}).get('checkpoint_id'),
               'finished_utc': datetime.now(timezone.utc).isoformat(), 'pending_approval': None}
+    if status == 'PAUSED' and snapshot.values.get('plan_blocks'):
+        report['edit_waits_for_review'] = True
     if reused := snapshot.values.get('reused_outputs'):
         report['reused_outputs'] = reused
     if status == 'WAITING_APPROVAL' and snapshot.next:
@@ -570,6 +579,17 @@ def snapshot_report(manifest, snapshot, ledger, error_type=None):
         report['browser_collection_progress'] = collection_progress(
             RuntimeControl.for_execution(ledger.path.parent), admission['steps'])
     return report
+
+
+def _update_breakpoint_report(report, control):
+    if control is not None:
+        report.update(control.breakpoint_report())
+    else:
+        report.update(pause_before=[], invalidated_breakpoints=[])
+    if control is None or report['status'] != 'PAUSED':
+        report['paused_before'] = None
+    if report['status'] != 'PAUSED':
+        report.pop('edit_waits_for_review', None)
 
 
 def continue_graph(validated, policy, manifest, run_dir, *, control, resume=False, expected_checkpoint=None,
@@ -660,6 +680,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
         if isinstance(result, revisions.AdoptedRevision):
             current = snapshot_report(manifest, snapshot, ledger)
             current.update(status='RUNNING', plan_revisions=revisions.summarize_history(result.history))
+            _update_breakpoint_report(current, control)
             write_json(run_dir / 'report.json', current)
             event('plan_revised', revision=revisions.summarize_history(result.history[-1:])[0],
                   schedule=list(result.validated.order))
@@ -715,6 +736,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                     report = snapshot_report(manifest, before, ledger)
                     report.update(status='REJECTED', error_type='ArchiveDeclined', archive_declined=selected.node_id,
                                   failure=plan_decision['failure'], runtime=control.summary())
+                    _update_breakpoint_report(report, control)
                     report['nodes'][selected.node_id] = 'REJECTED'
                     frozen = manifest['purpose_workflow']
                     report['purpose_progress'] = purpose_progress(frozen['trace'], report)
@@ -745,6 +767,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 resumed = graph.get_state(config)
                 current = snapshot_report(manifest, resumed, ledger, 'ManualPause')
                 current.update(status='RUNNING', finished_utc=None)
+                _update_breakpoint_report(current, control)
                 # Keep the pause receipt until the running report is durable.
                 write_json(run_dir / 'report.json', current)
             control.open_manual_pause_window(checkpoint_id=paused_checkpoint)
@@ -752,7 +775,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 event('run_resumed', checkpoint_id=paused_checkpoint)
         initial = None if resume else {'run_id': manifest['run_id'], 'version': manifest['version'],
                                         'outputs': {}, 'completed': []}
-        error_type = None;failure=None
+        error_type = failure = paused_before = None
         try:
             if event_callback and 'agents' in manifest.get('purpose_workflow', {}):
                 for update in graph.stream(initial, config, stream_mode='updates', durability='sync'):
@@ -763,6 +786,8 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 graph.invoke(initial, config, durability='sync')
         except Exception as error:
             error_type = type(error).__name__
+            if isinstance(error, ManualPause):
+                paused_before = error.before_step
             if error_type not in {'ApprovalRequired', 'ManualPause'}:
                 failure = failure_for(error)
         if ((goal_authorization is not None and goal_run_unconfirmed(run_dir))
@@ -777,12 +802,15 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
         snapshot = graph.get_state(config)
         if error_type == 'ManualPause':
             checkpoint_id = snapshot.config.get('configurable', {}).get('checkpoint_id')
-            if not snapshot.next or not checkpoint_id:
+            if not snapshot.next or not checkpoint_id or (paused_before is not None and snapshot.next != (paused_before,)):
                 raise Conflict('No durable checkpoint is available for this pause')
             try:
-                control.record_manual_pause(checkpoint_id)
+                control.record_manual_pause(checkpoint_id, paused_before=paused_before)
             except (RunCancelled, BudgetExceeded) as error:
                 error_type, failure = type(error).__name__, failure_for(error)
+            else:
+                if paused_before is not None:
+                    event('breakpoint_hit', node=paused_before, checkpoint_id=checkpoint_id)
         decision = None
         if error_type == 'PlanDecisionRequired':
             decision = dict(snapshot.values['plan_blocks'][snapshot.next[0]])
@@ -813,6 +841,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
             event('plan_decision', decision=decision)
         report['runtime'] = control.summary()
         _apply_content_model_failure(report, control, content_steps)
+        _update_breakpoint_report(report, control)
         if frozen := manifest.get('purpose_workflow'):
             report['purpose_progress'] = purpose_progress(frozen['trace'], report)
             if 'agents' in frozen:
@@ -852,7 +881,8 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
                      provenance=None, editor_snapshot=None, artifact_tasks=None, goal_authorization=None,
                      browser_authorized=False, computer_authorized=False, computer_capabilities=None,
                      content_authorized=False, content_gateway=None, browser_collection=None,
-                     browser_collection_authorized=False, exact_browser_host=False, review_plan_changes=False):
+                     browser_collection_authorized=False, exact_browser_host=False, review_plan_changes=False,
+                     pause_before: tuple[str, ...] = ()):
     policy = workflow_file_policy(workspace)
     authored = spec if isinstance(spec, PurposeWorkflowSpec) else None
     if type(review_plan_changes) is not bool or (review_plan_changes and authored is None):
@@ -865,6 +895,11 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
             raise Conflict('Purpose workflows require the current admission contract')
         spec = compiled.execution
     validated = validate_workflow(spec, policy, artifact_tasks=artifact_tasks, allow_content=authored is not None)
+    if (not isinstance(pause_before, tuple) or any(not isinstance(step, str) for step in pause_before)
+            or (pause_before and (authored is None or len(set(pause_before)) != len(pause_before)
+                                  or not set(pause_before).issubset(validated.order)))):
+        raise tagged(Conflict('Breakpoints must name distinct execution steps in a v5 workflow'),
+                     'INVALID_REQUEST', field='pause_before')
     if provenance is not None and provenance['version']!=validated.spec.digest:
         raise Conflict('Draft revision differs from the immutable execution definition')
     if editor_snapshot is not None and editor_snapshot['version'] != validated.spec.digest:
@@ -902,6 +937,7 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
     run_dir.mkdir(parents=True, exist_ok=False)
     (run_dir / 'workflow.json').write_text(validated.spec.canonical_json, encoding='utf-8')
     control = RuntimeControl(run_dir, options)
+    control.configure_breakpoints([step for step in validated.order if step in pause_before])
     manifest = {'run_id': run_id, 'version': validated.spec.digest, 'workspace': str(policy.root),
                 'options':options.model_dump(),
                 'schedule': list(validated.order), 'started_utc': datetime.now(timezone.utc).isoformat()}
@@ -981,7 +1017,7 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
         DeliveryStore(runs_root, policy.root).bind_inputs(manifest, references,
                                                          expected_kinds={key: kind for key, kind in references.items() if kind},
                                                          file_required=file_references)
-    write_json(run_dir / 'report.json', {**manifest, 'status': 'QUEUED', 'outputs': {},
+    write_json(run_dir / 'report.json', {**manifest, **control.breakpoint_report(), 'status': 'QUEUED', 'outputs': {},
                                        'nodes':{n:'PENDING' for n in validated.order},
                                        'next_nodes': [], 'checkpoint_id': None})
     write_json(run_dir / 'manifest.json', manifest)
@@ -1000,8 +1036,11 @@ def run_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, runs
                  options=None, gateway=None, background_factory=None, prepared=False, artifact_tasks=None,
                  goal_authorization=None, goal_environments=(), browser_authorized=False,
                  computer_authorized=False, computer_capabilities=None, content_authorized=False, content_gateway=None,
-                 browser_collection=None, browser_collection_authorized=False, review_plan_changes=False):
+                 browser_collection=None, browser_collection_authorized=False, review_plan_changes=False,
+                 pause_before: tuple[str, ...] = ()):
     if prepared:
+        if pause_before:
+            raise Conflict('Prepared runs use the breakpoints frozen at admission')
         if (goal_authorization is not None or browser_authorized or computer_authorized or content_authorized
                 or browser_collection_authorized or review_plan_changes):
             raise Conflict('Prepared runs use the authorization frozen at admission')
@@ -1025,6 +1064,7 @@ def run_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, runs
                                                          content_authorized=content_authorized, content_gateway=content_gateway,
                                                          browser_collection=browser_collection,
                                                          review_plan_changes=review_plan_changes,
+                                                         pause_before=pause_before,
                                                          browser_collection_authorized=browser_collection_authorized)
         if 'purpose_workflow' in manifest:
             artifact_tasks = restore_computer_tasks(run_dir, manifest, validated.spec, computer_capabilities)
@@ -1152,6 +1192,7 @@ def cancel_workflow(run_dir):
         raise Conflict('Saved runtime is unavailable for cancellation') from None
     control.cancel()
     report.update(status='CANCELLING',runtime=control.summary())
+    _update_breakpoint_report(report, control)
     try:
         # Nonblocking: a live worker retains its lock until it observes cancellation.
         # A queued, waiting or crashed worker has no lock; cancellation can settle durably.
@@ -1257,6 +1298,7 @@ def workflow_status(run_dir: Path, *, _stopped=False):
             report['status'] = 'PAUSING'
         elif pause_window:
             report['status'] = 'PAUSING' if control.setting('pause_requested') else 'RUNNING'
+        _update_breakpoint_report(report, control)
         return {**report, 'persisted_checkpoint_count': count}
     cancelled_pause = paused_checkpoint and control.setting('cancelled')
     history = []
@@ -1351,4 +1393,5 @@ def workflow_status(run_dir: Path, *, _stopped=False):
         report.update(runtime=control.summary())
         if 'requirements' in frozen:
             report['task_progress'] = task_progress(frozen['requirements'], report)
+    _update_breakpoint_report(report, control)
     return {**report, 'persisted_checkpoint_count': count}

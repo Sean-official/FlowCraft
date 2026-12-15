@@ -12,7 +12,7 @@
 .execution-plan header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .execution-plan h3 { margin: 0; font-size: 14px; }
 .execution-plan header span { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
-.execution-plan p, .execution-plan small { display: block; margin: 3px 0; color: #475467; font-size: 12px; white-space: pre-wrap; }
+.execution-plan p, .execution-plan small { display: block; margin: 4px 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
 .execution-plan ol { margin: 12px 0 0; padding: 0; list-style: none; }
 .execution-plan li {
   --step-color: var(--danger);
@@ -35,8 +35,11 @@
 }
 .execution-plan li:is([data-state=SUCCEEDED],[data-state=REUSED]) { --step-color: #067647; --step-bg: #dcfae6; }
 .execution-plan li[data-state=RUNNING] { --step-color: var(--primary); --step-bg: var(--primary-soft); }
-.execution-plan li:is([data-state=NEEDS_REVIEW],[data-state=WAITING_APPROVAL],[data-state=INTERRUPTED]) {
+.execution-plan li:is([data-state=PAUSED],[data-state=WAITING_APPROVAL],[data-state=INTERRUPTED]) {
   --step-color: #934509; --step-bg: #fef0c7;
+}
+.execution-plan li:is([data-state=NEEDS_REVIEW],[data-state=UNKNOWN],[data-state=MODEL_UNCONFIRMED]) {
+  --step-color: var(--review); --step-bg: var(--review-bg);
 }
 .execution-plan .plan-marker {
   display: grid;
@@ -51,6 +54,20 @@
 .execution-plan .plan-step-state { padding-top: 2px; font-size: 12px; color: var(--step-color); }
 .execution-plan button { padding: 0; text-align: left; font: inherit; color: inherit; background: none; border: 0; overflow-wrap: anywhere; }
 .execution-plan button:hover, .execution-plan button:focus-visible { text-decoration: underline; color: var(--primary); }
+.execution-plan .plan-breakpoint, .execution-plan .planned-breakpoint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+.execution-plan .plan-breakpoint {
+  width: fit-content;
+  padding: 2px 6px 2px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+.execution-plan .plan-breakpoint input { margin: 0; accent-color: var(--primary); }
+.execution-plan .plan-breakpoint input:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .execution-plan footer { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .goal-check { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:8px; margin-top:7px; }
 .goal-check span:first-child, .goal-check strong { font-size:12px; color:var(--muted); }
@@ -58,3 +75,30 @@
 .goal-check:is([data-state=MISSING],[data-state=UNAVAILABLE]) strong { color:var(--danger); }
 .authorization-version code { overflow-wrap: anywhere; }
 .authorization-version summary { cursor: pointer; }
+.stop-presets { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; font-size:14px; }
+.stop-presets > div { flex-basis:100%; }
+.stop-presets p { margin:4px 0 0; font-size:13px; color:var(--muted); }
+.stop-presets .button { min-height:32px; font-size:13px; }
+.execution-plan li:has(.plan-breakpoint input:checked) .plan-marker { background:#ffefcd; color:#754205; }
+.execution-plan .plan-breakpoint:has(input:checked) { color:#754205; font-weight:600; }
+.goal-authorization .studio-layer-body { scroll-padding-block:8px 76px; }
+.plan-brief, .authorization-heading {
+  padding:14px 16px; border:1px solid var(--border); border-radius:13px;
+  background:linear-gradient(115deg,#effaf7,var(--panel)); overflow-wrap:anywhere;
+}
+.plan-brief h3 { color:var(--primary-hover); }
+.goal-authorization .execution-plan .plan-marker { background:var(--primary-soft); color:var(--primary-hover); }
+.plan-brief h3, .authorization-heading h3 { margin:0; font-size:15px; }
+.plan-brief p, .authorization-heading p { margin:5px 0 0; font-size:13px; line-height:1.55; }
+.plan-write-list { display:grid; gap:4px; margin:10px 0; font-size:13px; }
+.plan-write-list code { font:inherit; color:var(--primary-hover); white-space:pre-wrap; }
+.goal-authorization .authorization-heading:focus { outline:2px solid var(--primary); outline-offset:-2px; }
+.goal-authorization .authorization-option { font-size:14px; line-height:1.5; }
+.goal-authorization .authorization-option small { font-size:13px; }
+.goal-authorization .authorization-option input { flex:none; height:16px; width:16px; }
+.goal-authorization .authorization-actions .permission-jump { margin-inline-end:auto; }
+.goal-authorization .execution-plan :is(small, p, .plan-breakpoint) { font-size:13px; line-height:1.5; }
+@media(max-width:520px) {
+  .goal-authorization .studio-layer-body { scroll-padding-bottom:125px; }
+  .goal-authorization .authorization-actions .permission-jump { order:-1; flex-basis:100%; }
+}

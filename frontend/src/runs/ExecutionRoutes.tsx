@@ -8,15 +8,16 @@ const CHANGES:Record<string,string>={not_covered:'切换方式以完成此步骤
   no_side_effect:'原执行方式未更改内容，已切换',verified_cache:'已复用核验通过的结果'};
 
 export default function ExecutionRoutes({run,events}:{run?:Run;events?:RunEvent[]}){
-  const routes=(run?.events??events??[]).filter(event=>event.kind==='execution_route'&&event.backend&&BACKENDS[event.backend]);
+  const routes=(run?.events??events??[]).filter(event=>event.kind==='execution_route'&&event.backend);
   if(!routes.length)return null;
-  return <div className="execution-routes" data-testid="execution-routes" aria-label="实际执行路线">
+  return <div className="execution-routes" data-testid="execution-routes" aria-label="步骤执行方式">
     {routes.slice(-4).map((event,index)=><div key={index}>
-      <strong>{(run&&resolveRunStep(run,event.node)?.label)||`执行记录 ${routes.length-Math.min(4,routes.length)+index+1}`}</strong>
-      {WAYS[event.backend!]}
+      <strong>{(run&&resolveRunStep(run,event.node)?.label)||'工作流步骤'}</strong>
+      {WAYS[event.backend!]||'此记录未提供执行方式说明'}
       {CHANGES[event.reason||'']&&<span>{CHANGES[event.reason||'']}</span>}
       <details><summary>技术详情</summary>
-        {event.previous_backend&&BACKENDS[event.previous_backend]?`${BACKENDS[event.previous_backend]} → `:''}{BACKENDS[event.backend!]}
+        {event.previous_backend&&<><code>{BACKENDS[event.previous_backend]||event.previous_backend}</code> → </>}
+        <code>{BACKENDS[event.backend!]||event.backend}</code>
         {' · '}{REASONS[event.reason||'']||'执行器已记录路线'}
         {event.node&&<> · <code>{event.node}</code></>}
       </details>

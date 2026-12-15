@@ -5,7 +5,7 @@ from flowcraft.execution.file_policy import Conflict, Denied, Unsupported
 
 
 DECISION_STAGES = {'observe', 'reobserve', 'refresh', 'action'}
-ACTION_STAGES = {'before_input', 'dispatch', 'effect_observation', 'effect_verification', 'ledger_commit'}
+ACTION_STAGES = {'before_input', 'dispatch', 'dispatch_receipt', 'effect_observation', 'effect_verification', 'ledger_commit'}
 FAILURE_POINTS = {'owner', 'window_selection', 'window_geometry', 'window_render', 'hit_test', 'target_rebind'}
 
 

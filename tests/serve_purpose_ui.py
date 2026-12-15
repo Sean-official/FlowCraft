@@ -96,6 +96,11 @@ def read_subflow(node):
 class SimulatedPurposeGateway:
     def complete_json(self, prompt, **kwargs):
         request = json.loads(prompt)
+        if request.get('operation') == 'data.transform' and request['instruction'] == '只统计已发货的订单':
+            condition = {'column': '发货状态', 'op': 'eq', 'value': '已发货'}
+            return {'changes': [{'field': 'add_filter', 'value': json.dumps(condition, ensure_ascii=False)}]}, {
+                'provider': 'test-simulation',
+            }
         if 'purpose' not in request:
             if request['instruction'] == '只把已收到写入 receipt.txt':
                 return {'workflow': {'schema_version': 5, 'name': '收据', 'nodes': [

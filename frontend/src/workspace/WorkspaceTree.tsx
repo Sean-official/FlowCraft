@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
-import type {CSSProperties,ReactNode,RefObject} from 'react';
-import {ChevronRight,File,Folder,FolderOpen,LoaderCircle,Workflow} from 'lucide-react';
+import type {CSSProperties,KeyboardEvent,ReactNode,RefObject} from 'react';
+import {Braces,ChevronRight,File,FileImage,FileSpreadsheet,FileText,Film,Folder,FolderOpen,LoaderCircle,Plus,Workflow} from 'lucide-react';
+import {isWorkflowFile,workflowTitle,type ExplorerCommand} from './workflowNames';
 import {WorkspaceFileSelection,WorkspaceFilterForm,workspaceParent} from './WorkspaceControls';
 import FailurePanel from '../shared/FailurePanel';
 import WorkspaceEntryMenu,{WorkspaceDeleteDialog} from './WorkspaceEntryMenu';
@@ -11,21 +12,31 @@ import type {Failure} from '../shared/failures';
 import type {WorkspaceEntry,WorkspaceEntryAction,WorkspaceEntryChange} from './types';
 
 export type WorkspaceTreeProps = {
-  mode:'workflows'|'directory';
+  mode:'explorer'|'directory';
   root:string;
   initialDirectory?:string;
   currentWorkflow?:string;
-  rootSelectionKey?:number;
+  command?:ExplorerCommand;
   refreshKey?:number;
   entryChange?:WorkspaceEntryChange|null;
   onDirectoryChange?:(path:string)=>void;
   onCreateWorkflow?:(directory:string,name:string)=>Promise<string>;
+  onCancelCreate?:()=>void;
   onChangeEntry?:(action:WorkspaceEntryAction)=>Promise<WorkspaceEntryChange>;
   onOpenWorkflow?:(path:string)=>Promise<void>;
   onUseInput?:(path:string)=>void;
 };
 
-const isWorkflow=(entry:WorkspaceEntry)=>entry.kind==='file'&&entry.name.toLowerCase().endsWith('.workflow.json');
+const isWorkflow=(entry:WorkspaceEntry)=>entry.kind==='file'&&isWorkflowFile(entry.name);
+
+function materialIcon(name:string) {
+  if(/\.(csv|tsv|xlsx?|ods)$/i.test(name))return FileSpreadsheet;
+  if(/\.(json|jsonl|ya?ml)$/i.test(name))return Braces;
+  if(/\.(png|jpe?g|gif|webp|svg)$/i.test(name))return FileImage;
+  if(/\.(mp4|mov|webm|mkv)$/i.test(name))return Film;
+  if(/\.(docx?|md|pdf|txt)$/i.test(name))return FileText;
+  return File;
+}
 type EntryTarget = {entry:WorkspaceEntry;anchor:HTMLButtonElement};
 type ContextTarget = EntryTarget & {x:number;y:number};
 const newWorkflowName='新建工作流';
@@ -55,7 +66,9 @@ function useConfirmNameOutside(row:RefObject<HTMLFormElement|null>,confirm:()=>v
   },[row,confirm,isSaving]);
 }
 
-function NewWorkflowRow({onCreate,onError}:{onCreate:(name:string)=>Promise<void>;onError:(error:unknown)=>void}) {
+function NewWorkflowRow({onCreate,onCancel,onError}:{
+  onCreate:(name:string)=>Promise<void>;onCancel?:()=>void;onError:(error:unknown)=>void;
+}) {
   const row=useRef<HTMLFormElement>(null);
   const input=useRef<HTMLInputElement>(null);
   const submitting=useRef(false);
@@ -85,8 +98,10 @@ function NewWorkflowRow({onCreate,onError}:{onCreate:(name:string)=>Promise<void
       onChange={event=>setName(event.target.value)} onBlur={()=>void commit(name)}
       onKeyDown={event=>{
         if(event.nativeEvent.isComposing)return;
-        if(event.key==='Enter'||event.key==='Escape'){
-          event.preventDefault();void commit(event.key==='Escape'?newWorkflowName:name);
+        if(event.key==='Escape'&&!submitting.current){
+          event.preventDefault();event.stopPropagation();submitting.current=true;onCancel?.();
+        }else if(event.key==='Enter'){
+          event.preventDefault();void commit(name);
         }
       }}/>
   </form>;
@@ -103,13 +118,19 @@ function RenameEntryRow({entry,busy,onCommit,onCancel}:{
     const field=input.current;
     if(!field)return;
     const dot=entry.name.lastIndexOf('.');
-    const end=isWorkflow(entry)?entry.name.length-'.workflow.json'.length:
+    const end=isWorkflow(entry)?workflowTitle(entry.name).length:
       entry.kind==='file'&&dot>0?dot:entry.name.length;
     field.focus();
     field.setSelectionRange(0,end);
   },[entry]);
   const Icon=entry.kind==='directory'?Folder:isWorkflow(entry)?Workflow:File;
-  const submit=()=>{if(!busy&&!cancelled.current)onCommit(name);};
+  const submit=()=>{
+    if(busy||cancelled.current)return;
+    if(!isWorkflow(entry)){onCommit(name);return;}
+    const suffix=entry.name.slice(workflowTitle(entry.name).length);
+    const next=name.trim();
+    onCommit(next&&!isWorkflowFile(next)?next+suffix:next);
+  };
   useConfirmNameOutside(row,submit,()=>busy||cancelled.current);
   return <form ref={row} className="workspace-rename-entry" onSubmit={event=>{event.preventDefault();submit();}}>
     <Icon size={16} aria-hidden="true"/>
@@ -129,11 +150,11 @@ function indent(depth:number) {
   return {'--workspace-tree-depth':depth} as CSSProperties;
 }
 
-export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,rootSelectionKey,refreshKey,entryChange,
-  onDirectoryChange,onCreateWorkflow,onChangeEntry,onOpenWorkflow,onUseInput}:WorkspaceTreeProps) {
-  const workflowsOnly=mode==='workflows';
+export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,command,refreshKey,entryChange,
+  onDirectoryChange,onCreateWorkflow,onCancelCreate,onChangeEntry,onOpenWorkflow,onUseInput}:WorkspaceTreeProps) {
+  const explorer=mode==='explorer';
   const openWorkflow=onOpenWorkflow;
-  const tree=useWorkspaceTree(workflowsOnly,initialDirectory);
+  const tree=useWorkspaceTree(initialDirectory);
   const {directory,applyChange,refresh}=tree;
   const [selected,setSelected]=useState<WorkspaceEntry|null>(null);
   const [documentBusy,setDocumentBusy]=useState(false);
@@ -143,7 +164,9 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
   const entryActionInFlight=useRef(false);
   const focusEntry=useRef('');
   const appliedRefresh=useRef(refreshKey);
-  const appliedRootSelection=useRef(rootSelectionKey);
+  const appliedCommand=useRef<ExplorerCommand|undefined>(undefined);
+  const list=useRef<HTMLUListElement>(null);
+  const previousWorkflow=useRef<string|undefined>(undefined);
   const appliedEntryChange=useRef(entryChange);
   const treeId=useId();
 
@@ -184,13 +207,33 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
     tree.select(path,toggle);
   };
   useLayoutEffect(()=>{
-    if(appliedRootSelection.current===rootSelectionKey)return;
-    appliedRootSelection.current=rootSelectionKey;
-    selectDirectory('');
-  },[rootSelectionKey]);
+    if(!explorer)return;
+    const action=command!==appliedCommand.current?command?.action:undefined;
+    appliedCommand.current=command;
+    const changed=previousWorkflow.current!==currentWorkflow;
+    previousWorkflow.current=currentWorkflow;
+    if(action==='collapse'){
+      focusEntry.current='';
+      setSelected(null);setEntryMenu(null);setDocumentFailure(null);
+      tree.collapseAll();
+    }else if(action==='root')selectDirectory('');
+    else if(action==='browse'){
+      requestAnimationFrame(()=>list.current?.querySelector<HTMLButtonElement>('.workspace-entry:enabled')?.focus());
+    }else if(currentWorkflow&&(changed||action==='reveal')){
+      if(action==='reveal'){
+        focusEntry.current=currentWorkflow;
+        const currentPage=tree.pageAt(workspaceParent(currentWorkflow));
+        if(currentPage&&(currentPage.view?.truncated||currentPage.cursors.length>1)
+          &&!folderEntries(currentPage).some(row=>row.path===currentWorkflow)){
+          tree.showEntry({path:currentWorkflow,name:currentWorkflow.split('/').at(-1)!,kind:'file',size:null});
+        }
+      }
+      selectDirectory(workspaceParent(currentWorkflow));
+    }
+  },[command,currentWorkflow,explorer]);
 
   const workOnFile=async(path:string)=>{
-    if(!openWorkflow)return;
+    if(!openWorkflow||!isWorkflowFile(path)||documentBusy)return;
     setDocumentBusy(true);
     setDocumentFailure(null);
     try{await openWorkflow(path);}
@@ -238,7 +281,38 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
     if(parent!==directory)tree.select(parent);
     setSelected(entry);
     setDocumentFailure(null);
-    if(workflowsOnly&&isWorkflow(entry)&&openWorkflow)void workOnFile(entry.path);
+    if(explorer&&isWorkflow(entry)&&openWorkflow){
+      focusEntry.current=entry.path;
+      void workOnFile(entry.path);
+    }
+  }
+
+  function navigate(event:KeyboardEvent<HTMLButtonElement>,entry:WorkspaceEntry,expanded:boolean) {
+    if(!explorer||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.nativeEvent.isComposing)return;
+    const {key,currentTarget}=event;
+    if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','F2'].includes(key))return;
+    event.preventDefault();
+    event.stopPropagation();
+    if(key==='F2'){
+      if(onChangeEntry&&!entryEdit)setEntryEdit({kind:'rename',entry,anchor:currentTarget});
+      return;
+    }
+    const row=currentTarget.closest('li');
+    if(key==='ArrowLeft'){
+      if(expanded)selectDirectory(entry.path,true);
+      else row?.parentElement?.closest('li')?.querySelector<HTMLButtonElement>('.workspace-entry')?.focus();
+      return;
+    }
+    if(key==='ArrowRight'){
+      if(entry.kind!=='directory')return;
+      if(!expanded)selectDirectory(entry.path);
+      else row?.querySelector<HTMLButtonElement>(':scope > ul > li > .workspace-entry')?.focus();
+      return;
+    }
+    const items=Array.from(list.current?.querySelectorAll<HTMLButtonElement>('button.workspace-entry:enabled')??[]);
+    const index=items.indexOf(currentTarget);
+    const next=key==='Home'?0:key==='End'?items.length-1:index+(key==='ArrowUp'?-1:1);
+    items[next]?.focus();
   }
 
   function entryButton(entry:WorkspaceEntry,expanded:boolean,branchId?:string) {
@@ -249,7 +323,7 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
     const folder=entry.kind==='directory';
     const workflow=isWorkflow(entry);
     const canDrag=!!onUseInput&&!folder&&!workflow&&!documentBusy;
-    const Icon=folder?(expanded?FolderOpen:Folder):workflow?Workflow:File;
+    const Icon=folder?(expanded?FolderOpen:Folder):workflow?Workflow:materialIcon(entry.name);
     const menuAvailable=!!onChangeEntry&&!documentBusy&&!entryEdit;
     const openMenu=(anchor:HTMLButtonElement,point?:{x:number;y:number})=>{
       const rect=anchor.getBoundingClientRect();
@@ -257,10 +331,13 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
       setEntryMenu({entry,anchor,x:point?.x||rect.left,y:point?.y||rect.bottom});
     };
     return <button className={`workspace-entry${workflow?' workspace-workflow-entry':''}`} type="button"
+      data-entry-kind={folder?'folder':workflow?'workflow':'material'}
       ref={element=>{
         if(element&&!documentBusy&&focusEntry.current===entry.path){focusEntry.current='';element.focus();}
       }}
-      onClick={()=>selectEntry(entry)} title={entry.path} disabled={documentBusy||(workflowsOnly&&workflow&&!openWorkflow)}
+      onClick={()=>selectEntry(entry)} title={!explorer&&workflow?'这是工作流，请在项目目录中打开':entry.path}
+      disabled={documentBusy||(workflow&&!openWorkflow)}
+      aria-description={explorer&&!folder&&!workflow?(canDrag?'项目素材，可拖到节点作为输入':'项目素材'):undefined}
       draggable={canDrag} onDragStart={canDrag?event=>{
         event.dataTransfer.setData(workspaceDragType,entry.path);
         event.dataTransfer.effectAllowed='copy';
@@ -272,11 +349,12 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
         event.preventDefault();
         openMenu(event.currentTarget,{x:event.clientX,y:event.clientY});
       }:undefined}
-      onKeyDown={menuAvailable?event=>{
-        if(event.key!=='ContextMenu'&&!(event.shiftKey&&event.key==='F10'))return;
-        event.preventDefault();
-        openMenu(event.currentTarget);
-      }:undefined}>
+      onKeyDown={event=>{
+        if(menuAvailable&&(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10')){
+          event.preventDefault();
+          openMenu(event.currentTarget);
+        }else navigate(event,entry,expanded);
+      }}>
       {folder?<ChevronRight className="workspace-entry-chevron" size={12} aria-hidden="true"/>:
         <span className="workspace-entry-chevron" aria-hidden="true"/>}
       <Icon size={16} aria-hidden="true"/>
@@ -290,7 +368,7 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
     const creating=!!onCreateWorkflow&&path===directory;
     const stateRow=page?.failure?<FailurePanel failure={page.failure} alert/>:
       !page||page.loading&&!page.view?<div className="workspace-empty" role="status"><LoaderCircle className="spin" size={15}/>正在读取目录…</div>:
-      !entries.length&&!creating?<div className="workspace-empty">此目录暂无可见文件。</div>:null;
+      !entries.length&&!creating?<div className="workspace-empty">{explorer?'空文件夹':'此目录暂无可见文件。'}</div>:null;
     const nextCursor=page?.view?.next_cursor;
     const turnPage=(cursors:readonly string[])=>{
       setSelected(null);
@@ -298,7 +376,10 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
     };
     return <>
       {creating&&<li style={indent(depth)}>
-        <NewWorkflowRow onCreate={createWorkflow} onError={error=>setDocumentFailure(errorFailure(error))}/>
+        <NewWorkflowRow onCreate={createWorkflow} onCancel={()=>{
+          setDocumentFailure(null);onCancelCreate?.();
+          requestAnimationFrame(()=>document.getElementById('explorer-new-workflow')?.focus());
+        }} onError={error=>setDocumentFailure(errorFailure(error))}/>
       </li>}
       {entries.map(entry=>{
         const folder=entry.kind==='directory';
@@ -306,6 +387,9 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
         const branchId=folder?`${treeId}-${encodeURIComponent(entry.path)}`:undefined;
         return <li key={entry.path} className={selected?.path===entry.path?'selected':undefined} style={indent(depth)}>
           {entryButton(entry,expanded,branchId)}
+          {explorer&&!folder&&!isWorkflow(entry)&&onUseInput&&!entryEdit&&<button type="button"
+            className="workspace-use-material" disabled={documentBusy} title="用作节点输入"
+            aria-label={`用作节点输入 · ${entry.name}`} onClick={()=>onUseInput(entry.path)}><Plus size={15}/></button>}
           {folder&&<ul id={branchId} className="workspace-panel-list" role="list" hidden={!expanded}
             aria-busy={expanded&&!!tree.pageAt(entry.path)?.loading}>
             {expanded&&renderChildren(entry.path,depth+1)}
@@ -330,9 +414,10 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
 
   const loading=!!tree.pageAt('')?.loading||!!tree.pageAt(directory)?.loading;
   const visibleSelection=selected&&folderEntries(tree.pageAt(workspaceParent(selected.path))).find(entry=>entry.path===selected.path);
-  return <section className={workflowsOnly?'workspace-panel workspace-workflows-panel':'workspace-panel'}
-    aria-label={workflowsOnly?'工作流文件':'工作目录文件'}>
-    {!workflowsOnly&&<details className="workspace-panel-filters">
+  return <section className={explorer?'workspace-panel workspace-explorer':'workspace-panel'}
+    aria-label={explorer?'工作流文件':'工作目录文件'}>
+    {!explorer&&<p className="dialog-explanation">选择项目中的素材，再点「用作节点输入」。工作流文件请在左侧目录中打开。</p>}
+    {!explorer&&<details className="workspace-panel-filters">
       <summary>{tree.filters?'目录筛选（已应用）':'目录筛选'}</summary>
       <WorkspaceFilterForm key={directory} initial={tree.filters} disabled={loading||documentBusy} onApply={filters=>{
         setSelected(null);
@@ -340,12 +425,11 @@ export default function WorkspaceTree({mode,initialDirectory,currentWorkflow,roo
       }}/>
     </details>}
     <div className="workspace-entries" aria-busy={!!tree.pageAt('')?.loading||documentBusy}>
-      <ul className="workspace-panel-list" role="list" aria-label="目录内容">{renderChildren('',0)}</ul>
+      <ul ref={list} className="workspace-panel-list" role="list" aria-label="目录内容">{renderChildren('',0)}</ul>
     </div>
-    {visibleSelection&&(!workflowsOnly||!isWorkflow(visibleSelection))&&<WorkspaceFileSelection key={visibleSelection.path} path={visibleSelection.path}
+    {!explorer&&visibleSelection&&<WorkspaceFileSelection key={visibleSelection.path} path={visibleSelection.path}
       onUseInput={onUseInput&&!isWorkflow(visibleSelection)?()=>onUseInput(visibleSelection.path):undefined}
-      busy={documentBusy} onOpen={openWorkflow&&visibleSelection.name.toLowerCase().endsWith('.json')
-        ?()=>void workOnFile(visibleSelection.path):undefined}/>}
+      busy={documentBusy}/>}
     {documentFailure&&entryEdit?.kind!=='delete'&&<FailurePanel failure={documentFailure} alert/>}
     {entryMenu&&onChangeEntry&&<WorkspaceEntryMenu x={entryMenu.x} y={entryMenu.y} onClose={closeEntryMenu}
       onRename={()=>beginEntryEdit('rename')} onDelete={()=>beginEntryEdit('delete')}/>}

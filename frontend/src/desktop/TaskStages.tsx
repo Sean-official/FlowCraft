@@ -2,8 +2,8 @@ import {Check, ChevronRight, CirclePlay, ListChecks, MessageSquareText} from 'lu
 
 const stages = [
   {title:'描述任务', Icon:MessageSquareText},
-  {title:'确认流程', Icon:ListChecks},
-  {title:'执行与结果', Icon:CirclePlay},
+  {title:'核对计划', Icon:ListChecks},
+  {title:'运行与查看结果', Icon:CirclePlay},
 ];
 
 export default function TaskStages({stage}: {stage: 0 | 1 | 2}) {

@@ -77,3 +77,13 @@
 .browser-history-dialog::backdrop { background: #10182899; }
 .browser-history-dialog .preview-dialog-heading p { overflow-wrap: anywhere; }
 .browser-history-full-image { overflow: auto; padding: 8px; background: var(--canvas); }
+.browser-collection-results { overflow-wrap: anywhere; }
+.browser-collection-results h3 { margin-block: 0 4px; font-size: 14px; }
+.browser-collection-results p { margin-block: 4px; }
+.browser-verified-records { list-style: none; padding: 0; }
+.browser-verified-records li { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.browser-verified-records li:last-child { border-bottom: 0; }
+.browser-verified-records :is(dl,dd) { margin: 0; }
+.browser-verified-records dl > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.browser-verified-records dt { font-weight: 600; }
+.browser-verified-records a { color: var(--primary-hover); }

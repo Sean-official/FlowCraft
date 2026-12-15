@@ -9,7 +9,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from flowcraft.execution.file_policy import FilePolicy
+from flowcraft.execution.file_policy import Denied, FilePolicy
+from flowcraft.workflows.file_moves import _rel
+from flowcraft.workspace.listing import list_workspace
 from flowcraft.workspace.entries import workspace_entry_router
 from flowcraft.workspace.workflow_files import WorkspaceWorkflowIdentities, workspace_workflow_router
 
@@ -53,6 +55,28 @@ def _open(client, path):
     response = client.get(FILES, params={'path': path})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_workflow_extension_and_explorer_filter(tmp_path, workspace):
+    folder = workspace / '周报'
+    folder.mkdir()
+    client, _ = _service(tmp_path, workspace)
+    with client:
+        created = _create(client, name='地区汇总.workflow', directory='周报')
+        assert created['path'] == '周报/地区汇总.workflow'
+        assert created['workflow']['name'] == '地区汇总'
+        assert _open(client, created['path'])['workflow_id'] == created['workflow_id']
+        (folder / '列表.JSON').write_text('{}')
+        (folder / '样例.workflow.bak').write_text('')
+        (folder / '归档').mkdir()
+        copyfile(workspace / created['path'], folder / '上周.WORKFLOW.JSON')
+        assert _open(client, '周报/上周.WORKFLOW.JSON')['workflow']['name'] == '上周'
+        entries = list_workspace(FilePolicy(workspace), '周报', workflows_only=True)['entries']
+        assert [row['name'] for row in entries] == ['归档', '上周.WORKFLOW.JSON', '地区汇总.workflow']
+        for name in ('计划.workflow', '计划.WORKFLOW', '旧版.workflow.json'):
+            with pytest.raises(Denied):
+                _rel('周报/' + name)
+        assert _rel('周报/列表.JSON') == '周报/列表.JSON'
 
 
 def test_identity_survives_native_file_rename_workbench_folder_rename_and_save(tmp_path, workspace):

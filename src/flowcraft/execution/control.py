@@ -158,6 +158,19 @@ class RuntimeControl:
         saved = self.setting('manual_pause')
         return json.loads(saved)['checkpoint_id'] if saved else None
 
+    def configure_breakpoints(self, steps):
+        if steps:
+            with self.db() as db:
+                db.execute("INSERT INTO settings VALUES('pause_before',?)", (json.dumps(steps),))
+
+    def breakpoint_report(self):
+        with self.db(read_only=True) as db:
+            settings = dict(db.execute("SELECT key,value FROM settings "
+                                       "WHERE key IN ('pause_before','manual_pause','invalidated_breakpoints')"))
+        return {'pause_before': json.loads(settings.get('pause_before', '[]')),
+                'paused_before': json.loads(settings.get('manual_pause', '{}')).get('paused_before'),
+                'invalidated_breakpoints': json.loads(settings.get('invalidated_breakpoints', '[]'))}
+
     def open_manual_pause_window(self, *, checkpoint_id=None):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -192,23 +205,48 @@ class RuntimeControl:
             if receipt:
                 db.execute('INSERT INTO settings VALUES(?,?)', (receipt, '1'))
 
-    def record_manual_pause(self, checkpoint_id):
+    def record_manual_pause(self, checkpoint_id, *, paused_before=None):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             paused_at = time.time()
             self._check_elapsed(db, stopped_at=paused_at)
             value = {'checkpoint_id': checkpoint_id, 'paused_at': paused_at}
+            if paused_before is not None:
+                row = db.execute("SELECT value FROM settings WHERE key='pause_before'").fetchone()
+                remaining = json.loads(row['value']) if row else []
+                if paused_before not in remaining:
+                    raise Conflict('The execution breakpoint changed before it was reached')
+                remaining.remove(paused_before)
+                db.execute("UPDATE settings SET value=? WHERE key='pause_before'", (json.dumps(remaining),))
+                value['paused_before'] = paused_before
             db.execute("INSERT INTO settings VALUES('manual_pause',?)", (json.dumps(value),))
             db.execute("DELETE FROM settings WHERE key IN ('manual_pause_window','pause_requested')")
 
-    def rebind_manual_pause(self, old_checkpoint_id, new_checkpoint_id):
+    def rebind_manual_pause(self, old_checkpoint_id, new_checkpoint_id, *, invalidated_breakpoints=()):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT value FROM settings WHERE key='manual_pause'").fetchone()
-            value = json.loads(row['value']) if row else {}
-            if (not row or not new_checkpoint_id or value.get('checkpoint_id') != old_checkpoint_id
-                    or db.execute("SELECT 1 FROM settings WHERE key='cancelled'").fetchone()):
+            settings = dict(db.execute("SELECT key,value FROM settings WHERE key IN "
+                                       "('manual_pause','cancelled','pause_before','invalidated_breakpoints')"))
+            value = json.loads(settings.get('manual_pause', '{}'))
+            if (not value or not new_checkpoint_id or value.get('checkpoint_id') != old_checkpoint_id
+                    or 'cancelled' in settings):
                 raise Conflict('The paused checkpoint changed or the run was cancelled')
+            if invalidated_breakpoints:
+                remaining = json.loads(settings.get('pause_before', '[]'))
+                paused_before = value.get('paused_before')
+                scheduled = set(remaining)
+                if paused_before is not None:
+                    scheduled.add(paused_before)
+                if not set(invalidated_breakpoints) <= scheduled:
+                    raise Conflict('The execution breakpoints changed before the edit was applied')
+                if paused_before in invalidated_breakpoints:
+                    value.pop('paused_before')
+                remaining = [step for step in remaining if step not in invalidated_breakpoints]
+                invalidated = json.loads(settings.get('invalidated_breakpoints', '[]'))
+                invalidated.extend(invalidated_breakpoints)
+                db.execute("UPDATE settings SET value=? WHERE key='pause_before'", (json.dumps(remaining),))
+                db.execute("INSERT OR REPLACE INTO settings VALUES('invalidated_breakpoints',?)",
+                           (json.dumps(invalidated),))
             value['checkpoint_id'] = new_checkpoint_id
             db.execute("UPDATE settings SET value=? WHERE key='manual_pause'", (json.dumps(value),))
 

@@ -1,0 +1,14 @@
+.desktop-inspection-dialog {
+  width: min(1280px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+}
+.desktop-inspection-dialog::backdrop { background: #10182899; }
+.child-evidence-actions li > details { margin-top: 5px; }
+.child-evidence-actions li > details summary { color: var(--muted); cursor: pointer; }
+.child-evidence-approval section { flex: 1 1 19rem; }
+.child-evidence-approval section p { margin: .35em 0 0; line-height: 1.5; }
+.child-evidence-approval > div { flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .background-approval-strip { flex-wrap: wrap; }
+}

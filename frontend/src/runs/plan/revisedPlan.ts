@@ -99,7 +99,8 @@ export function revisedPlanProgress(progress: PurposeRunProgress, plan: RevisedP
       const card = purposes[parent];
       purposes[parent] = {
         ...card, steps: {...card.steps, [id]: status},
-        status: ['RUNNING', 'NEEDS_REVIEW', 'FAILED'].includes(status) ? status : card.status,
+        status: ['RUNNING','NEEDS_REVIEW','UNKNOWN','FAILED','WAITING_APPROVAL','INTERRUPTED','PAUSED',
+          'MODEL_UNCONFIRMED','MODEL_FAILED'].includes(status) ? status : card.status,
       };
     } else nodes[id] = status;
   }

@@ -1,12 +1,8 @@
-.purpose-graph, .purpose-execution-legend {
+.purpose-graph {
   --purpose-execution-completed: #ccebd8;
   --purpose-execution-pending: #e9edf2;
   --purpose-execution-running: linear-gradient(to right, var(--purpose-execution-completed) 50%, var(--purpose-execution-pending) 50%);
-  --purpose-execution-review: #f0e9fa;
   --purpose-execution-approval: #fff0d4;
-}
-
-.purpose-graph {
   position: relative;
   width: 100%;
   height: 100%;
@@ -16,12 +12,21 @@
   --purpose-order: #788594;
 }
 
-.purpose-graph .react-flow { background: transparent; }
+.purpose-graph .react-flow { background: transparent; --xy-background-pattern-dots-color-default: #c5d2df; }
 .purpose-graph .react-flow__edges { overflow: visible; }
 .purpose-graph .react-flow__node:focus-visible > .purpose-card {
   outline: 3px solid var(--primary, #155eef);
   outline-offset: 3px;
 }
+
+/* The library and the canvas use the same accents. Execution status has its own palette. */
+[data-operation] { --operation-color: var(--primary); }
+:is([data-operation^="file."], [data-operation^="text."], [data-operation^="browser."],
+    [data-operation^="document."], [data-operation^="archive."]) { --operation-color: #3169c7; }
+:is([data-operation="data.transform"], [data-operation^="json."], [data-operation="content"],
+    [data-operation="purpose"], [data-operation^="excel."]) { --operation-color: #7150c5; }
+:is([data-operation="data.chart"], [data-operation^="image."], [data-operation^="media."]) { --operation-color: #b55c11; }
+[data-operation="computer"] { --operation-color: #a13c87; }
 
 .purpose-card {
   --purpose-card-muted: var(--muted, #475467);
@@ -29,14 +34,15 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  border: 1px solid #c6ceda;
-  border-radius: 10px;
+  border: 1px solid #cbd6e4;
+  border-radius: 14px;
   background: var(--surface, #fff);
   color: var(--text, #202a36);
   font-size: 13px;
   line-height: 1.45;
-  box-shadow: 0 2px 7px #15213413;
+  box-shadow: 0 1px 3px #1933520d, 0 6px 16px #1933520c;
 }
+.purpose-card:where(:not(.selected):not([data-execution-state])):hover { box-shadow: 0 3px 5px #1933520c, 0 8px 20px #19335218; }
 
 .purpose-card[data-execution-state] {
   --purpose-card-muted: color-mix(in srgb, var(--muted, #475467) 75%, var(--text, #101828));
@@ -45,14 +51,20 @@
 
 .purpose-card:is([data-execution-state=SUCCEEDED], [data-execution-state=REUSED]) {
   --purpose-card-status: #075235;
-  background: var(--purpose-execution-completed);
-  border-color: #73a98b;
+  background-color: var(--purpose-execution-completed);
+  background-image: linear-gradient(150deg, #ffffffde, #ffffff9c);
+  border-color: #82c5ac;
 }
+.purpose-card:is([data-execution-state=SUCCEEDED], [data-execution-state=REUSED]) .purpose-card-header {
+  background: color-mix(in srgb, var(--purpose-execution-completed) 75%,white);
+}
+.purpose-card[data-execution-state=PAUSED] .purpose-card-header { background: var(--warning-bg); }
 
 .purpose-card[data-execution-state=RUNNING] {
-  --purpose-card-status: #075235;
+  --purpose-card-status: #065d58;
   background: var(--purpose-execution-running);
-  border-color: #4e946c;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px #12aa921f, 0 5px 24px #0a827c24;
 }
 
 .purpose-card:is([data-execution-state=PENDING], [data-execution-state=QUEUED]) {
@@ -67,8 +79,8 @@
 }
 
 .purpose-card:is([data-execution-state=NEEDS_REVIEW], [data-execution-state=UNKNOWN], [data-execution-state=MODEL_UNCONFIRMED]) {
-  --purpose-card-status: #644292;
-  background: var(--purpose-execution-review);
+  --purpose-card-status: var(--review);
+  background: var(--review-bg);
   border-color: #a58ac4;
 }
 
@@ -86,11 +98,12 @@
 
 .purpose-card.selected {
   border-color: var(--primary, #155eef);
-  box-shadow: 0 0 0 1px var(--primary, #155eef), 0 0 0 4px var(--primary-soft, #e7effc);
+  box-shadow: 0 0 0 1px var(--primary), 0 0 0 5px #12988421, 0 8px 24px #20626a1a;
 }
 
 .purpose-card-header {
   position: relative;
+  border-radius: 13px 13px 0 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -99,18 +112,24 @@
 }
 
 .purpose-card-title { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; padding-inline: 4px; }
-.purpose-card-title > svg { flex: 0 0 auto; color: var(--primary, #155eef); }
-.purpose-card-title strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.purpose-card-title > svg {
+  flex: 0 0 auto; box-sizing: content-box; padding: 5px; border-radius: 8px;
+  color: var(--operation-color); background: color-mix(in srgb,var(--operation-color) 12%,white);
+}
+.purpose-card[data-execution-state] .purpose-card-title > svg {
+  background: #ffffffc9; color: var(--purpose-card-status,var(--muted));
+}
+.purpose-card-title strong { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .purpose-card:not([data-execution-state]) .purpose-card-header {
-  background: color-mix(in srgb, var(--primary) 5%, var(--surface));
-  border-radius: 9px 9px 0 0;
+  background: linear-gradient(105deg, color-mix(in srgb, var(--operation-color) 7%, white), #ffffff95);
 }
 .purpose-card .operation-controls:empty { display: none; }
 .operation-controls { margin: 4px 11px 10px; }
 .operation-fields { display: grid; gap: 6px; font-size: 12px; color: var(--purpose-card-muted); }
 .operation-fields > div:first-child { display: flex; align-items: center; justify-content: space-between; }
 .operation-fields .extraction-fields-options { max-height: 70px; overflow-y: auto; padding: 2px; gap: 4px; align-items: stretch; }
-.operation-fields .extraction-fields-options button { padding-inline: 6px; gap: 2px; }
+.operation-fields .extraction-fields-options button { padding-inline: 3px; gap: 1px; border-radius: 6px; }
+.operation-fields .extraction-fields-options button > svg { width: 12px; height: 12px; }
 .operation-fields .extraction-fields-options button:disabled { opacity: 1; cursor: default; }
 .operation-fields .extraction-fields-actions button { padding: 4px 6px; font-size: 12px; min-height: 28px; }
 .operation-fields .extraction-field-warning { margin: 0; color: var(--warning); overflow-wrap: anywhere; }
@@ -189,7 +208,11 @@
 .purpose-card-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 32px; padding: 2px 8px; color: var(--purpose-card-muted); font-size: 12px; }
 .purpose-card-footer:empty { display: none; }
 .purpose-card-footer .purpose-icon-button { margin-inline-start: auto; }
-.purpose-card .purpose-card-footer .node-status { display: inline-flex; align-items: center; gap: 4px; color: var(--purpose-card-status, var(--purpose-card-muted)); font-size: inherit; font-weight: 600; }
+.purpose-card .purpose-card-footer .node-status {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 12px;
+  color: var(--purpose-card-status, var(--purpose-card-muted)); font-size: inherit; font-weight: 600;
+  background: color-mix(in srgb, currentColor 9%, white);
+}
 .purpose-step-controls { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .purpose-step-toggle { gap: 3px; padding-inline: 6px; border-color: var(--border, #e5e8ec); }
 .purpose-error { margin: 0 10px 8px; overflow-wrap: anywhere; color: var(--danger, #b42318); }
@@ -245,10 +268,10 @@
 .purpose-mappings > .purpose-settings + details { margin-top: 7px; }
 .purpose-mapping-guidance { color: var(--warning, #9c450a); }
 
-.purpose-settings { display: grid; gap: 8px; min-width: 0; }
+.purpose-settings { display: grid; gap: 10px; min-width: 0; }
 .purpose-settings :is(label, fieldset, .parameter, [data-purpose-material]) { display: grid; min-width: 0; gap: 4px; margin: 0; }
 .purpose-settings p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
-.purpose-settings fieldset { padding: 6px; border: 1px solid var(--border, #e5e8ec); border-radius: 6px; }
+.purpose-settings fieldset { padding: 10px; border: 1px solid var(--border, #e5e8ec); border-radius: 11px; }
 .purpose-settings legend { padding: 0 4px; font-weight: 600; }
 .purpose-optional-settings summary { cursor: pointer; }
 .purpose-optional-settings[open] summary { margin-bottom: 5px; }
@@ -275,6 +298,7 @@
 
 .purpose-edge-label { position: absolute; z-index: 2; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 3px; pointer-events: all; }
 .purpose-edge-label > button, .purpose-edge-problem { border: 1px solid var(--border, #e5e8ec); background: var(--surface, #fff); }
+.purpose-edge-label > button { box-shadow: var(--shadow-sm); border-radius: 8px; color: var(--muted); }
 .purpose-edge-problem { color: var(--danger, #b42318); font-size: 11px; padding: 2px 4px; border-radius: 4px; }
 .purpose-graph .react-flow__edge.selected > .react-flow__edge-path { filter: drop-shadow(0 0 3px currentColor); }
 .purpose-graph-notice { position: absolute; right: 8px; bottom: 8px; z-index: 8; display: flex; gap: 5px; align-items: center; padding: 3px 6px; border: 1px solid var(--border, #e5e8ec); border-radius: 6px; background: var(--surface, #fff); font-size: 12px; }

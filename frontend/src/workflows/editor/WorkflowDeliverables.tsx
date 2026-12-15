@@ -26,25 +26,28 @@ function availableOutputs(workflow:EditorWorkflow,capabilities?:readonly Purpose
       outputs:purposeOutputs(node,{historical,capabilities})
         .filter(port=>historical?!port.name.includes('.'):isFilePortKind(port.kind)).map(port=>({
         ref:{node:node.id,output:port.name},label:`${port.label} · ${PURPOSE_PORT_LABELS[port.kind]}`,
-        name:historical&&port.name==='path'?purposeNodeTitle(node):port.label,recommended:isFilePortKind(port.kind),
+        name:node.kind===undefined&&port.name==='path'&&typeof node.inputs.target==='string'
+          ?node.inputs.target.split(/[\\/]/).at(-1)||port.label
+          :historical&&port.name==='path'?purposeNodeTitle(node):port.label,recommended:isFilePortKind(port.kind),
       })),
     }));
   }
-  return workflow.nodes.map(node=>({
+  return workflow.nodes.map((node,index)=>({
     key:node.id,
-    title:`${node.id} · ${workflowNodeTitle(node).slice(0,60)}`,
+    title:`第 ${index+1} 步 · ${workflowNodeTitle(node).slice(0,60)}`,
     terminal:!workflow.edges.some(edge=>edge.source===node.id),
-    outputs:outputsFor(node).filter(ref=>!ref.output.includes('.')).map(ref=>{
+    outputs:outputsFor(node).filter(ref=>!ref.output.includes('.')).map((ref,outputIndex)=>{
       if(isGoalNode(node)){
         const output=node.outputs[ref.output];
         const filename=output.publish_path?.split(/[\\/]/).at(-1);
-        return {ref,label:`${ref.output} · ${CONTENT_TYPES[output.kind]}`,name:filename||ref.output,recommended:true};
+        const result=filename||`${CONTENT_TYPES[output.kind]}结果 ${outputIndex+1}`;
+        return {ref,label:result,name:result,recommended:true};
       }
       const label=toolFields[ref.output as keyof typeof toolFields];
       const path=node.inputs.target||node.inputs.path;
       const filename=ref.output==='path'&&typeof path==='string'?path.split(/[\\/]/).at(-1):undefined;
       const title=workflowNodeTitle(node);
-      return {ref,label:`${label} · ${ref.output}`,name:filename||(ref.output==='path'?title:`${title} ${label}`),recommended:ref.output==='path'};
+      return {ref,label:filename||label||'步骤结果',name:filename||(ref.output==='path'?title:`${title} ${label||'结果'}`),recommended:ref.output==='path'};
     }),
   }));
 }
@@ -118,21 +121,22 @@ export default function WorkflowDeliverables({workflow,locked,view,source,capabi
     view.current?.focus();
   };
   const options=groups.map(group=><optgroup label={group.title} key={group.key}>
-    {group.outputs.map(option=><option key={refKey(option.ref)} value={refKey(option.ref)}>{option.label}</option>)}
+    {group.outputs.map(option=><option key={refKey(option.ref)} value={refKey(option.ref)}>{group.title} · {option.label}</option>)}
   </optgroup>);
   return <section className="workflow-deliverables" aria-label="交付物" {...invalidSection(sectionProblem,problemId)}>
     <div className="workflow-deliverable-toolbar">
       <div className="workflow-deliverable-bar">
-        <h3><PackageCheck size={15} aria-hidden="true"/>交付物{items.length>0&&<span>{items.length}</span>}</h3>
+        <h3><PackageCheck size={15} aria-hidden="true"/>交付结果{items.length>0&&<span>{items.length}</span>}</h3>
         <div className="workflow-deliverable-actions">
           <button ref={view} type="button" className="button secondary" disabled={locked||!preferred} aria-expanded={creating}
-            onClick={()=>creating?closePicker():onSourceChange(preferred.ref)}><Plus size={14} aria-hidden="true"/>新建交付物</button>
+            onClick={()=>creating?closePicker():onSourceChange(preferred.ref)}><Plus size={14} aria-hidden="true"/>选择结果</button>
           <button type="button" className="button secondary" disabled={locked||!suggestions.length} onClick={()=>{
             onChange(current=>appendDeliverables(workflow,current,suggestions.map(option=>option.ref),capabilities));
             onSourceChange(null);
-          }}>采用末端输出</button>
+          }}>添加各分支的最终文件</button>
         </div>
       </div>
+      <p className="settings-advice">选择要在运行结束后单独保存、预览和下载的结果。移除这里的条目不会删除已生成的文件。</p>
       <ValidationFieldMessage id={problemId} message={sectionProblem}/>
       {creating&&<form className="workflow-deliverable-picker" onSubmit={event=>{
         event.preventDefault();
@@ -149,7 +153,7 @@ export default function WorkflowDeliverables({workflow,locked,view,source,capabi
           </select>
         </label>
         <div className="workflow-deliverable-actions">
-          <button type="submit" className="button primary" disabled={!choice}>添加交付物</button>
+          <button type="submit" className="button primary" disabled={!choice}>添加到交付结果</button>
           <button type="button" className="button secondary" onClick={closePicker}>取消</button>
         </div>
       </form>}
@@ -166,7 +170,7 @@ export default function WorkflowDeliverables({workflow,locked,view,source,capabi
             <button type="button" className="icon-button" aria-label={`移除交付物 ${item.name}`} disabled={locked}
               onClick={()=>onChange(current=>current.filter((_,position)=>position!==index))}><Trash2 size={15}/></button>
           </div>
-          <label><span>节点输出</span>
+          <label><span>来自哪一步</span>
             <select value={refKey(item.source)} aria-label={`交付物来源 ${item.name}`} disabled={locked}
               {...invalidControl(sourceProblem,problemId)} onChange={event=>{
                 const choice=outputs.find(option=>refKey(option.ref)===event.target.value);
@@ -179,7 +183,7 @@ export default function WorkflowDeliverables({workflow,locked,view,source,capabi
           <ValidationFieldMessage id={problemId} message={sourceProblem}/>
         </div>;
       })}
-      {!preferred&&<p>先添加带输出的节点。</p>}
+      {!preferred&&<p>添加一个能产生文件的节点后，就可以选择结果了。</p>}
     </div>}
   </section>;
 }

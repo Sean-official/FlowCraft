@@ -5,7 +5,7 @@ const LEGACY:Record<string,[string,string,string]>={
   ForegroundRequired:['历史前台执行已停用','此运行使用旧版前台配置。','查看历史记录；先核对旧产物，再创建新的后台运行。'],
   FileNotFoundError:['找不到所需文件','这个步骤需要的输入文件不存在。','打开工作空间检查文件相对路径，修正参数后重新校验。'],
   Unsupported:['当前环境暂不支持这个操作','所需应用或应用能力不可用。','确认本机已安装对应程序，再检查该工具支持的输入格式。'],
-  WorkflowInvalid:['工作流未通过校验','节点参数、文件路径或依赖关系不完整。','选择相关节点，检查路径和上游引用，修改后再次点击“校验”。'],
+  WorkflowInvalid:['工作流未通过校验','节点参数、文件路径或依赖关系不完整。','检查相关节点的文件路径和输入来源，修改后重新查看计划。'],
   Denied:['操作已被阻止','输入资源或操作超出当前能力允许的范围。','确认文件位于当前工作目录，并使用该工具支持的格式和参数。'],
   Conflict:['文件或运行状态已改变','当前资源与执行时记录的状态不一致。','刷新工作空间并核对输入和产物；重新校验后再决定下一步。'],
   ReplayBlocked:['需要先核对上次操作','上次动作的结果尚未确认，系统已停止继续执行。','先核对现有产物与执行记录；确认结果前不要重复运行。'],
@@ -20,12 +20,39 @@ export function legacyFailure(type='UnknownError',message?:string):Failure{
   return {code:type,title:mapped[0],message:message||mapped[1],next_step:mapped[2],technical_details:{type}};
 }
 
+// Translate common recovery instructions at the presentation boundary. Keep codes and
+// locations intact so the editor can still lead the user to the right field.
+const guidance:Record<string,Pick<Failure,'message'|'next_step'>>={
+  WORKFLOW_DOCUMENT_FORMAT:{
+    message:'这个文件缺少工作流内容、画布布局或文件名。',
+    next_step:'在「更多操作」中选择「导入工作流」，或打开另一份由 FlowCraft 保存的工作流。'},
+  WORKFLOW_FILE_CHANGED:{
+    message:'这个文件已在其他位置修改，当前编辑无法直接保存。',
+    next_step:'先用「另存为」保留当前编辑，再从左侧目录打开最新文件。'},
+  DATA_INPUT_INVALID:{
+    message:'表格的格式或列名无法识别。',
+    next_step:'检查表头和列名。使用 Excel 时检查第一张工作表，使用 JSON 时检查字段与列名的对应关系。'},
+  DATA_RULES_INVALID:{
+    message:'当前筛选、排序或汇总设置与表格中的数据不匹配。',
+    next_step:'在「节点配置」中核对列名和数据类型。按金额或数量比较时，检查这一列能否转成数字。'},
+  INVALID_REFERENCE:{
+    message:'这一步找不到所需的输入，或上一步提供的文件类型不匹配。',
+    next_step:'在「节点配置」中重新选择文件或前面步骤的结果。'},
+  WORKSPACE_ENTRY_MISSING:{
+    message:'文件或文件夹可能已被移动。',
+    next_step:'点击左侧的「刷新目录」，再选择需要的文件或文件夹。'},
+  INVALID_DELIVERABLES:{
+    message:'交付结果重名，或其中一项的来源已经不可用。',
+    next_step:'在「工作流配置」中为每项结果填写不同的名称，并检查它来自哪一步。'},
+};
+
 export function structuredFailure(value:unknown):Failure|null{
   if(!value||typeof value!=='object')return null;
   const candidate=value as Partial<Failure>;
   if(typeof candidate.code!=='string'||typeof candidate.message!=='string'||typeof candidate.next_step!=='string')return null;
   if(candidate.code==='FOREGROUND_REQUIRED')return {...legacyFailure('ForegroundRequired'),code:'FOREGROUND_RETIRED',node_id:candidate.node_id};
-  return {...candidate,title:typeof candidate.title==='string'?candidate.title:'操作未完成'} as Failure;
+  const copy=Object.hasOwn(guidance,candidate.code)?guidance[candidate.code]:undefined;
+  return {...candidate,...copy,title:typeof candidate.title==='string'?candidate.title:'操作未完成'} as Failure;
 }
 
 export function errorFailure(error:unknown):Failure{

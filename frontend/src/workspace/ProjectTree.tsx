@@ -1,7 +1,8 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import type {FocusEvent, PointerEvent, ReactNode} from 'react';
 import {createPortal} from 'react-dom';
-import {ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, Plus, RotateCcw} from 'lucide-react';
+import {ChevronRight, CopyMinus, FilePlus2, Folder, FolderOpen, FolderPlus, LoaderCircle, LocateFixed, RefreshCw} from 'lucide-react';
+import type {ExplorerCommand} from './workflowNames';
 import {api, projectHref, projectIdFromLocation} from '../shared/api';
 import FailurePanel from '../shared/FailurePanel';
 import {errorFailure} from '../shared/failures';
@@ -14,7 +15,9 @@ type Props = {
   bootFailed: boolean;
   canCreate: boolean;
   onCreate: () => void;
-  onSelectRoot: () => void;
+  canReveal: boolean;
+  command?: ExplorerCommand;
+  onCommand: (command: ExplorerCommand) => void;
   onRefresh: () => void;
   onNavigate: () => Promise<boolean>;
   children: ReactNode;
@@ -54,7 +57,7 @@ function ProjectLocation({id, path, anchor}: {id: string; path: string; anchor: 
   </div>, document.body);
 }
 
-export default function ProjectTree({boot, bootFailed, canCreate, onCreate, onSelectRoot, onRefresh, onNavigate, children}: Props) {
+export default function ProjectTree({boot, bootFailed, canCreate, onCreate, canReveal, command, onCommand, onRefresh, onNavigate, children}: Props) {
   const scopedId = boot?.project_id || projectIdFromLocation();
   const currentId = scopedId || boot?.workspace_key;
   const [fallback, setFallback] = useState<ProjectSummary[]>([]);
@@ -65,6 +68,7 @@ export default function ProjectTree({boot, bootFailed, canCreate, onCreate, onSe
   const [loadedLocation, setLoadedLocation] = useState<{target: LocationTarget; path: string} | null>(null);
   const locationId = useId();
   const createButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(()=>{if(command)setExpanded(true);},[command]);
 
   useEffect(() => {
     if (!scopedId || boot || !bootFailed) return;
@@ -140,13 +144,24 @@ export default function ProjectTree({boot, bootFailed, canCreate, onCreate, onSe
 
   return <nav className="studio-project-nav" aria-label="项目">
     <div className="studio-project-heading">
-      <h2>项目</h2>
-      {boot?.project_creation_available && <button ref={createButton} type="button" className="studio-project-create"
-        aria-busy={choosingFolder} disabled={choosingFolder} onClick={()=>void createProject()}>
-        {choosingFolder ? <LoaderCircle className="spin" size={15} aria-hidden="true"/> : <FolderPlus size={15} aria-hidden="true"/>}
-        {choosingFolder ? '请选择文件夹…' : '新建项目'}
-      </button>}
+      <h2>资源管理器</h2>
+      <div role="group" aria-label="目录操作" className="studio-project-actions">
+        <button id="explorer-new-workflow" type="button" className="studio-project-action" aria-label="新建工作流" title="新建工作流"
+          disabled={!canCreate} onClick={() => {setExpanded(true);onCreate();}}><FilePlus2 size={16}/></button>
+        {boot?.project_creation_available && <button ref={createButton} type="button" className="studio-project-action"
+          aria-label="新建项目" title="新建项目"
+          aria-busy={choosingFolder} disabled={choosingFolder} onClick={()=>void createProject()}>
+          {choosingFolder ? <LoaderCircle className="spin" size={15} aria-hidden="true"/> : <FolderPlus size={15} aria-hidden="true"/>}
+        </button>}
+        <button type="button" className="studio-project-action" aria-label="定位当前工作流" title="定位当前工作流"
+          disabled={!canReveal} onClick={()=>onCommand({action:'reveal'})}><LocateFixed size={16}/></button>
+        <button type="button" className="studio-project-action" aria-label="刷新目录" title="刷新目录"
+          disabled={!boot} onClick={onRefresh}><RefreshCw size={15}/></button>
+        <button type="button" className="studio-project-action" aria-label="全部折叠" title="全部折叠"
+          disabled={!boot} onClick={()=>onCommand({action:'collapse'})}><CopyMinus size={16}/></button>
+      </div>
     </div>
+    {choosingFolder&&<p role="status">请选择文件夹…</p>}
     {creationFailure && <FailurePanel failure={creationFailure} alert/>}
     <ul className="studio-project-list">
       {projects.map(project => project.id === currentId ? <li key={project.id} className="studio-project active">
@@ -156,14 +171,10 @@ export default function ProjectTree({boot, bootFailed, canCreate, onCreate, onSe
             <ChevronRight className="studio-project-chevron" size={14} aria-hidden="true"/>
           </button>
           <button className="studio-project-label" type="button" aria-current="page"
-            {...locationTrigger(project.id)} onClick={()=>{setExpanded(true);onSelectRoot();}}>
+            {...locationTrigger(project.id)} onClick={()=>onCommand({action:'root'})}>
             {expanded ? <FolderOpen size={17} aria-hidden="true"/> : <Folder size={17} aria-hidden="true"/>}
             <span>{project.name}</span>
           </button>
-          <button type="button" className="studio-project-action" aria-label="刷新工作流" title="刷新工作流"
-            disabled={!boot} onClick={onRefresh}><RotateCcw size={14} aria-hidden="true"/></button>
-          <button type="button" className="studio-project-action" aria-label="新建工作流" title="新建工作流"
-            disabled={!canCreate} onClick={() => {setExpanded(true);onCreate();}}><Plus size={17} aria-hidden="true"/></button>
         </div>
         <div className="studio-project-branch" id={branchId} hidden={!expanded}>{children}</div>
       </li> : <li key={project.id} className="studio-project">

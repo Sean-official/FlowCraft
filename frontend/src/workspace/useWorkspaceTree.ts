@@ -67,7 +67,7 @@ function remapPage(page:FolderPage,path:string,change:WorkspaceEntryChange,keepR
     added:added?workspaceEntryAfterChange(added,change)??undefined:undefined,loading:false,failure:null,revision:-1};
 }
 
-export default function useWorkspaceTree(workflowsOnly:boolean,initialDirectory='') {
+export default function useWorkspaceTree(initialDirectory='') {
   const [state,setState]=useState<TreeState>(()=>{
     const directory=initialDirectory.replaceAll('\\','/').replace(/\/+$/,'');
     return {directory,expanded:reveal(new Set(),directory),pages:new Map(),filtered:null,revision:0};
@@ -87,7 +87,7 @@ export default function useWorkspaceTree(workflowsOnly:boolean,initialDirectory=
     requests.current.set(key,{path,controller});
     setState(previous=>updatePage(previous,path,filters,page=>({...page,loading:true,failure:null,revision})));
     try{
-      const view=await listWorkspace(path,filters??emptyWorkspaceFilters,cursors.at(-1)??'',controller.signal,workflowsOnly);
+      const view=await listWorkspace(path,filters??emptyWorkspaceFilters,cursors.at(-1)??'',controller.signal);
       if(controller.signal.aborted)return;
       setState(previous=>{
         const next=updatePage(previous,path,filters,page=>{
@@ -109,7 +109,7 @@ export default function useWorkspaceTree(workflowsOnly:boolean,initialDirectory=
     }finally{
       if(requests.current.get(key)?.controller===controller)requests.current.delete(key);
     }
-  },[workflowsOnly]);
+  },[]);
 
   useEffect(()=>{
     // Reachable branches revalidate after refresh. Collapsed branches stay cached until reopened.
@@ -187,9 +187,13 @@ export default function useWorkspaceTree(workflowsOnly:boolean,initialDirectory=
   };
 
   const refresh=useCallback(()=>setState(previous=>({...previous,revision:previous.revision+1})),[]);
+  const collapseAll=useCallback(()=>{
+    requests.current.get(filteredRequest)?.controller.abort();
+    setState(previous=>({...previous,directory:'',expanded:new Set(),filtered:null}));
+  },[]);
 
   return {
     directory:state.directory,expanded:state.expanded,filters:state.filtered?.filters,
-    pageAt:(path:string)=>pageAt(state,path),select,turnPage,applyFilters,applyChange,showEntry,refresh,
+    pageAt:(path:string)=>pageAt(state,path),select,collapseAll,turnPage,applyFilters,applyChange,showEntry,refresh,
   };
 }
