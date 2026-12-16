@@ -17,6 +17,7 @@ KEYS=frozenset({'Enter','Escape','Tab','Backspace','Delete','Home','End',
                 'ArrowLeft','ArrowRight','ArrowUp','ArrowDown'})
 SCREENSHOT_KEYS=frozenset({'F12'})
 Shortcut = Literal['select_all', 'undo']
+SCRIPTED_ACTIONS = frozenset({'select_item', 'select_text'})
 LIST_FOCUS_UNCONFIRMED = 'COMPUTER_LIST_FOCUS_UNCONFIRMED'
 CONTROL_NOT_RESOLVED = 'COMPUTER_TARGET_UNRESOLVED'
 CLOSED_WINDOW_STOPS = frozenset({LIST_FOCUS_UNCONFIRMED, CONTROL_NOT_RESOLVED})
@@ -33,7 +34,8 @@ def canonical_uuid(value):
 
 class ComputerAction(BaseModel):
     model_config=ConfigDict(extra='forbid',frozen=True,strict=True)
-    action:Literal['click','open','type_text','press_key','scroll','drag','key_combo','inspect_list','find_controls','wait_for','wait','finish','blocked']
+    action:Literal['click','open','type_text','press_key','scroll','drag','key_combo','select_item','select_text',
+                   'inspect_list','find_controls','wait_for','wait','finish','blocked']
     frame_id:str
     target:str|None=None
     x:int|None=Field(default=None,ge=0,le=8191)
@@ -49,6 +51,8 @@ class ComputerAction(BaseModel):
     to_x:int|None=Field(default=None,ge=0,le=8191)
     to_y:int|None=Field(default=None,ge=0,le=8191)
     shortcut:Shortcut|None=None
+    selection_start:int|None=Field(default=None,ge=0,le=2048,exclude_if=lambda value: value is None)
+    selection_end:int|None=Field(default=None,ge=0,le=2048,exclude_if=lambda value: value is None)
     list_page:int|None=Field(default=None,ge=1,le=512)
     condition:Literal['visible','enabled','selected','checked','expanded','collapsed']|None=None
 
@@ -59,6 +63,14 @@ class ComputerAction(BaseModel):
     @property
     def points(self):
         return tuple(point for point in ((self.x,self.y),(self.to_x,self.to_y)) if point[0] is not None)
+
+    def text_selection_range(self, value):
+        """Return the requested half-open range in the observed Python string."""
+        if self.action != 'select_text' or not isinstance(value, str) or not 0 < len(value) <= 2048:
+            return None
+        if self.selection_end is None:
+            return 0, len(value)
+        return (self.selection_start, self.selection_end) if self.selection_end <= len(value) else None
 
     @model_validator(mode='after')
     def shape(self):
@@ -117,6 +129,14 @@ class ComputerAction(BaseModel):
             if self.target is None or self.shortcut is None:
                 raise ValueError('A key combination needs an observed target and a supported shortcut')
             allowed|={'target','shortcut'}
+        elif self.action in SCRIPTED_ACTIONS:
+            if self.target is None:raise ValueError('Selection needs an observed target')
+            allowed.add('target')
+            if self.action=='select_text':
+                start, end = self.selection_start, self.selection_end
+                if (start is None) != (end is None) or start is not None and start >= end:
+                    raise ValueError('Provide both endpoints of a nonempty selection')
+                allowed|={'selection_start','selection_end'}
         if set(values)-allowed:raise ValueError('Fields do not belong to this action')
         if self.target is not None and (not self.target or len(self.target)>100):raise ValueError('Invalid target reference')
         return self
@@ -149,6 +169,7 @@ class Control:
     caret_at_line_end:bool|None=None
     container_id:str|None=None
     intents:tuple[str,...]=()
+    text_selection:tuple[int,int]|None=field(default=None,repr=False)
     def public(self):
         return {'id':self.id,'role':self.role,'label':self.label,'bounds':list(self.bounds),
                 'enabled':self.enabled,'focused':self.focused,'value':None if self.sensitive else self.value,
@@ -214,6 +235,7 @@ class VerificationEvidence(str, Enum):
     GRID_SELECTION_MOVED = 'grid_selection_moved_from_target'
     DRAG_REORDERED = 'observed_items_reordered'
     ALL_TEXT_SELECTED = 'target_all_text_selected'
+    TEXT_RANGE_SELECTED = 'target_text_range_selected'
     EDIT_UNDONE = 'target_edit_undone'
     LIST_NAVIGATED = 'list_navigation_verified'
 
@@ -294,6 +316,11 @@ class ComputerBackend(Protocol):
 
 def action_schema(*, screenshot_keys=()):
     schema=ComputerAction.model_json_schema()
+    # Scripted selection has its own trusted task entry point and policy check.
+    actions = schema['properties']['action']
+    actions['enum'] = [action for action in actions['enum'] if action not in SCRIPTED_ACTIONS]
+    for field_name in ('selection_start', 'selection_end'):
+        schema['properties'].pop(field_name)
     # Responses strict JSON requires every property; irrelevant values are null.
     schema['required']=list(schema['properties']);schema['additionalProperties']=False
     schema['properties']['key']={'anyOf':[{'type':'string','enum':sorted(KEYS | (SCREENSHOT_KEYS & set(screenshot_keys)))},{'type':'null'}]}

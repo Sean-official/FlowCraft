@@ -29,7 +29,7 @@ export default function PlanOverview({workflow,run,status,action,lockNotice,deta
     {original?<strong>调整前的计划</strong>:<>
       {!review&&<strong className="journey-state">{STATUS[status]||'查看运行情况'}</strong>}
       {!!counts.total&&<span className="journey-count">
-        <progress aria-hidden="true" value={counts.completed} max={counts.total}/>
+        <progress aria-label="步骤进度" value={counts.completed} max={counts.total}/>
         {status==='SUCCEEDED'?'':'已完成 '}{counts.completed}/{counts.total} 步
       </span>}
       {current&&['RUNNING','PAUSING'].includes(status)&&<span>当前步骤 · {current.label}</span>}

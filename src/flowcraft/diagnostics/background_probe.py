@@ -16,11 +16,26 @@ from flowcraft.execution.control import RunCancelled
 from flowcraft.computer.window_messages import BackgroundWindow, NativeWindow, WindowBinding
 from flowcraft.records import durable_json
 from flowcraft.computer.input_observation import InputIsolationMonitor
+from flowcraft.diagnostics.archive_probe import ARCHIVES, probe_archive
+from flowcraft.diagnostics.linguist_probe import CASES as LINGUIST, probe_linguist
+from flowcraft.diagnostics.acceptance import assess
 from flowcraft.paths import PROJECT_ROOT
 from flowcraft.computer.private_desktop import DesktopAPI,enable_physical_dpi,validate_desktop_name
 
 BASE=PROJECT_ROOT/'.runtime/background-cu'
 MODULE='flowcraft.diagnostics.background_probe'
+FILE_CASES = {**dict.fromkeys(ARCHIVES, 'archive'), **dict.fromkeys(LINGUIST, 'linguist')}
+PICKERS = {'picker_open': 'open', 'picker_save': 'save'}
+
+
+def _worker_seconds(case):
+    # File dialogs can require several complete UIA observations. Qt's print
+    # helper can remain in the owned Job for two minutes after GUI shutdown.
+    if case in LINGUIST:
+        return 210
+    return 75 if case in PICKERS else 35
+
+
 CASES=('native_messages','native_post_keys','native_button','native_uia','native_replace','native_private_focus','native_cancel',
        'notepad_messages','notepad_post_keys','notepad_private_focus','notepad_replace','notepad_uia','browser','browser_cancel')
 
@@ -245,9 +260,9 @@ def _notepad(directory,request,check,result):
 def worker(directory):
     import psutil
     directory=owned_directory(directory);request=json.loads((directory/'request.json').read_text(encoding='utf-8'))
-    if request['case'] not in CASES or request['case']=='browser':raise ValueError('Unknown native experiment case')
+    if request['case'] not in (*CASES, *FILE_CASES, *PICKERS) or request['case']=='browser':raise ValueError('Unknown native experiment case')
     api=DesktopAPI();result={'case':request['case'],'capability_passed':False,'target_closed':False}
-    deadline=time.monotonic()+35
+    deadline=time.monotonic()+_worker_seconds(request['case'])
     def check():
         if api.thread_name()!=request['desktop'] or api.input_name()==request['desktop']:
             raise DesktopStopped('Private desktop became interactive or changed')
@@ -257,7 +272,15 @@ def worker(directory):
         if time.monotonic()>deadline:raise TimeoutError('Experiment deadline exceeded')
     try:
         check()
-        (_native if request['case'].startswith('native') else _notepad)(directory,request,check,result)
+        if request['case'] in PICKERS:
+            from flowcraft.diagnostics.picker_probe import probe_picker
+            probe_picker(directory, request['desktop'], PICKERS[request['case']], check, result)
+        elif request['case'] in LINGUIST:
+            probe_linguist(directory, request, check, result)
+        elif request['case'] in ARCHIVES:
+            probe_archive(directory, request, check, result)
+        else:
+            (_native if request['case'].startswith('native') else _notepad)(directory,request,check,result)
     except Exception as error:
         import traceback
         result['error_type']=type(error).__name__
@@ -272,8 +295,13 @@ def cleanup(directory):
     import psutil,win32gui
     directory=owned_directory(directory);request=json.loads((directory/'request.json').read_text(encoding='utf-8'))
     path=directory/'target.json'
+    fixture = directory / 'fixture'
+    if request['case'] in PICKERS:
+        from flowcraft.diagnostics.winforms_fixture import checked_directory
+        evidence = read_record(directory / 'fixture-evidence.json')
+        fixture = checked_directory(BASE / evidence['case_id'] / 'fixture')
     if not path.exists():
-        ready=directory/'fixture/ready.json'
+        ready=fixture/'ready.json'
         if not ready.exists():return not DesktopAPI().windows(DesktopAPI().thread_handle())
         value=json.loads(ready.read_text(encoding='utf-8'))
         identity={k:value[k] for k in ('hwnd','pid','created','desktop')}
@@ -288,8 +316,16 @@ def cleanup(directory):
         return close_owned(window,identity,directory/('FlowCraft-CU-'+directory.name+'.txt'),timeout=4)
     process=psutil.Process(identity['pid']);args=process.cmdline()
     if ('-m' not in args or args[args.index('-m')+1]!='flowcraft.diagnostics.winforms_fixture'
-            or str(directory/'fixture') not in args):raise Conflict('Cleanup target is not the owned fixture')
-    win32gui.PostMessage(identity['hwnd'],0x10,0,0)
+            or str(fixture) not in args):raise Conflict('Cleanup target is not the owned fixture')
+    if request['case'] in PICKERS:
+        from flowcraft.diagnostics.winforms_host import close_picker_fixture
+        if (identity['pid'] != evidence['target_pid'] or identity['created'] != evidence['target_created']
+                or '--file-dialog' not in args or args[args.index('--file-dialog')+1] != PICKERS[request['case']]
+                or win32gui.GetClassName(identity['hwnd']) != 'FlowCraftBackgroundFixture-' + evidence['case_id']):
+            raise Conflict('Cleanup file dialog fixture changed')
+        close_picker_fixture(WindowBinding(**identity), directory)
+    else:
+        win32gui.PostMessage(identity['hwnd'],0x10,0,0)
     deadline=time.monotonic()+3
     while win32gui.IsWindow(identity['hwnd']) and time.monotonic()<deadline:time.sleep(.03)
     return not win32gui.IsWindow(identity['hwnd'])
@@ -311,6 +347,19 @@ def browser_cancel(directory):
             'actions_before_cancel':before,'actions_after_cancel':session.action_count,'cleanup_confirmed':session.cleanup_confirmed}
 
 
+def verdict(result):
+    case = result['case']
+    child = result.get('worker', {})
+    if case in FILE_CASES or case in PICKERS or case.startswith('browser'):
+        cleanup = child.get('cleanup_confirmed')
+    else:
+        cleanup = child.get('target_closed') is True
+        if case.startswith('notepad'):
+            cleanup &= child.get('target_process_exited') is True
+    key = 'cancellation_passed' if case.endswith('_cancel') else 'capability_passed'
+    return assess(result, effect=result.get(key), cleanup=cleanup)
+
+
 def controller(case):
     import psutil
     directory=BASE/str(uuid.uuid4());directory.mkdir(parents=True)
@@ -330,15 +379,22 @@ def controller(case):
             else:
                 desktop=api.create(desktop_name)
                 process=Process([sys.executable,'-X','utf8','-m',MODULE,'--worker',directory],desktop_name)
-                deadline=time.monotonic()+45
+                deadline=time.monotonic()+_worker_seconds(case)+15
                 while process.poll() is None:
                     if api.input_name()!=host:
                         result['input_desktop_changed']=True;(directory/'stop.flag').touch()
+                    import win32process
+                    owned={process.pid}
+                    if (directory/'target.json').exists():
+                        owned.add(read_record(directory/'target.json')['pid'])
+                    if case in PICKERS and (directory/'fixture-evidence.json').exists():
+                        fixture = read_record(directory/'fixture-evidence.json')
+                        owned.update((fixture.get('target_pid'), fixture.get('launcher_pid')))
+                    if case in FILE_CASES:
+                        identity = directory / FILE_CASES[case] / 'application-process.json'
+                        if identity.exists():
+                            owned.add(read_record(identity)['pid'])
                     for hwnd in api.windows(api.thread_handle()):
-                        import win32process
-                        owned={process.pid}
-                        if (directory/'target.json').exists():
-                            owned.add(json.loads((directory/'target.json').read_text(encoding='utf-8'))['pid'])
                         if win32process.GetWindowThreadProcessId(hwnd)[1] in owned:
                             result['target_escaped_to_host']=True;(directory/'stop.flag').touch()
                     if time.monotonic()>deadline:
@@ -357,7 +413,7 @@ def controller(case):
                 (directory/'stop.flag').touch()
                 if not process.wait(4):process.terminate_python()
             process.close()
-        if desktop and api.windows(desktop) and api.input_name()!=desktop_name:
+        if case not in FILE_CASES and desktop and api.windows(desktop) and api.input_name()!=desktop_name:
             recovery=Process([sys.executable,'-X','utf8','-m',MODULE,'--cleanup',directory],desktop_name)
             try:
                 if not recovery.wait(7):recovery.terminate_python()
@@ -368,20 +424,31 @@ def controller(case):
         while desktop_name in api.names() and time.monotonic()<deadline:time.sleep(.03)
         result['desktop_released']=desktop_name not in api.names()
         child=result.get('worker',{})
+        if case in PICKERS and (directory/'fixture-evidence.json').exists():
+            evidence = read_record(directory/'fixture-evidence.json')
+            child['cleanup_confirmed'] = evidence.get('cleanup_confirmed') is True
+            if not child['cleanup_confirmed'] and result.get('recovery_exit_code') == 0 and result['desktop_released']:
+                def exited(key):
+                    try:
+                        return psutil.Process(evidence[key + '_pid']).create_time() != evidence[key + '_created']
+                    except psutil.NoSuchProcess:
+                        return True
+                if all(key in evidence for key in ('target_pid','target_created','launcher_pid','launcher_created')):
+                    child['cleanup_confirmed'] = exited('target') and exited('launcher')
+                    child['target_closed'] = child['cleanup_confirmed']
         result['capability_passed']=child.get('capability_passed',child.get('passed',False))
         if case=='native_cancel':
             result['cancellation_passed']=(child.get('error_type')=='RunCancelled' and child.get('final_state',{}).get('text')=='abc'
                                           and child.get('target_closed') is True and result['desktop_released'])
         elif case=='browser_cancel':result['cancellation_passed']=child.get('cancellation_passed',False) and child.get('cleanup_confirmed',False)
-        result['isolation_observed']=(not result['input_desktop_changed'] and not result['target_escaped_to_host']
-                and not result['host_input_observation']['foreground_changed'] and not result['host_input_observation']['focus_changed']
-                and result['host_input_observation']['sample_errors']==0)
+        result.update(verdict(result))
         durable_json(directory/'report.json',result)
     return result
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--case',choices=('all',*CASES),default='all')
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--case',choices=('all',*CASES,*FILE_CASES,*PICKERS),default='all',
+        help='Installed archive managers and Qt Linguist are opt-in and excluded from all.')
     parser.add_argument('--worker',type=Path,help=argparse.SUPPRESS)
     parser.add_argument('--cleanup',type=Path,help=argparse.SUPPRESS);args=parser.parse_args(argv)
     enable_physical_dpi()
@@ -400,12 +467,16 @@ def main(argv=None):
     with executor_lock(PROJECT_ROOT/'.runtime/workflows'):
         for case in selected:
             result=controller(case);results.append(result)
-            print(json.dumps({'case':case,'capability_passed':result['capability_passed'],
-                              'isolation_observed':result['isolation_observed'],'report':str(Path(result['directory'])/'report.json')}),flush=True)
+            print(json.dumps({'case':case,'capability_passed':result['capability_passed'],**verdict(result),
+                              'report':str(Path(result['directory'])/'report.json')}),flush=True)
+            if not result['passed']:
+                break
     index=BASE/('matrix-'+str(uuid.uuid4())+'.json')
-    durable_json(index,{'scope':'experimental_no_production_tools','cases':results,'model_calls':0})
+    passed = len(results) == len(selected) and all(r['passed'] for r in results)
+    durable_json(index,{'scope':'experimental_no_production_tools','cases':results,'model_calls':0,
+                        'passed':passed,'not_run':list(selected[len(results):])})
     print(json.dumps({'matrix':str(index)}),flush=True)
-    return 0 if all(r['desktop_released'] and r['isolation_observed'] for r in results) else 1
+    return 0 if passed else 1
 
 
 if __name__=='__main__':raise SystemExit(main())

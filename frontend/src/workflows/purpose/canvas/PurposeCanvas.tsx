@@ -17,9 +17,10 @@ import type {
   PurposeWorkflowSpec,
 } from '../types';
 import './purpose-canvas.css';
+import type {GraphViewProps} from './graphModel';
 import {changedOutputs, purposeReviewDetails} from '../subflowReview';
 
-type Props = {
+type Props = Pick<GraphViewProps,'runFacts'|'onRunDetails'|'boundaries'|'running'> & {
   workflow: PurposeWorkflowSpec;
   layout: CanvasLayout;
   onPositionsChange?: (positions: CanvasLayout['positions']) => void;
@@ -29,6 +30,7 @@ type Props = {
   selectedStep?: {nodeId: string; stepId: string; reveal?: boolean} | null;
   onSelect?: (id: string | null) => void;
   onSelectStep?: (parent: string, step: string) => void;
+  onInspect?: (node: string|null, parent?:string) => void;
   onPickFile?: (node:string, parent?:string) => void;
   onReview?: (parent: string, step?: string) => void;
   onChange?: (workflow: PurposeWorkflowSpec) => void;
@@ -58,10 +60,10 @@ type Props = {
 
 const noSteps = emptyPurposeSubflow();
 
-export default function PurposeCanvas({workflow, layout, selected, selectedStep, onSelect, onSelectStep, onReview, onChange,
+export default function PurposeCanvas({workflow, layout, selected, selectedStep, onSelect, onSelectStep, onInspect, onReview, onChange,
   onPositionsChange, onSubflowLayoutChange, onViewportChange, onInsert, onPickFile, readOnly, statuses, pausedMarks, revisedParents, preview, planning, capabilities,
   onDeliverable, onPlan, onAdopt, onAdoptAndRun, onDiscard, onPreviewChange, onStepAdd, onMissingMaterial, onAddSource, onConfigureApplication, onConfigurePurpose,
-  requestFailure, problem, focus}: Props) {
+  requestFailure, problem, focus, runFacts, onRunDetails, boundaries, running}: Props) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [navigation, setNavigation] = useState<Props['focus']>(null);
   const previewId = preview?.nodeId || requestFailure;
@@ -127,9 +129,9 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
         if (expanded) {
           setOpen(current => ({...current, [node.id]: false}));
           setNavigation(current => current?.nodeId === node.id ? null : current);
-          if (selectedStep?.nodeId === node.id) onSelect?.(node.id);
+          if (selectedStep?.nodeId === node.id) (onInspect??onSelect)?.(node.id);
         } else {
-          onSelect?.(node.id);
+          (onInspect??onSelect)?.(node.id);
           show(node.id);
         }
       },
@@ -199,7 +201,8 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
   }
   const graphStates = {...statuses?.nodes, ...Object.fromEntries(Object.entries(statuses?.purposes || {}).map(([id, item]) => [id, item.status]))};
   return <PurposeGraphView graph={workflow} layout={layout} selected={selectedStep ? null : selected} onSelect={onSelect}
-    onSelectStep={onSelectStep} onPickFile={onPickFile} readOnly={locked} statuses={graphStates}
+    deliverables={workflow.deliverables} runFacts={runFacts} onRunDetails={onRunDetails} boundaries={boundaries} running={running}
+    onSelectStep={onSelectStep} onInspect={onInspect} onPickFile={onPickFile} readOnly={locked} statuses={graphStates}
     pausedMarks={pausedMarks?.nodes} details={details} groups={groups}
     onChange={graph => onChange?.({...workflow, ...graph})}
     portOptions={portOptions} onInsert={onInsert} onDeliverable={onDeliverable} problemNode={problem?.nodeId} focus={navigation}

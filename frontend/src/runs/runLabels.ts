@@ -124,7 +124,7 @@ export function isManagedArtifactPath(path:string) {
 }
 
 /** Only shorten paths for display. The original route is still used for downloads and verification. */
-export function resultLocation(path:string,workspace?:string) {
+export function projectResultPath(path:string,workspace?:string) {
   const value=path.replaceAll('\\','/');
   const root=workspace?.replaceAll('\\','/').replace(/\/+$/,'');
   const windows=/^(?:[a-z]:\/|\/\/)/i.test(value);
@@ -134,7 +134,11 @@ export function resultLocation(path:string,workspace?:string) {
     const inside=windows?value.toLowerCase().startsWith(prefix.toLowerCase()):value.startsWith(prefix);
     if(inside)return value.slice(prefix.length);
   }
-  return isManagedArtifactPath(path)?path:artifactFilename(path);
+  return undefined;
+}
+
+export function resultLocation(path:string,workspace?:string) {
+  return projectResultPath(path,workspace)??(isManagedArtifactPath(path)?path:artifactFilename(path));
 }
 
 export function runWriteTarget(run:Run,id?:string) {

@@ -87,6 +87,10 @@ async function startPaused(page:Page,request:APIRequestContext,{second=false,exi
   await expect(details(page)).toContainText('下一步 发布交接副本');
   await expect(details(page)).toContainText('预计写入 '+target);
   await expect(page.getByTestId('task-publish')).toHaveAttribute('data-execution-state','PAUSED');
+  const stopped=page.getByTestId('task-publish');
+  await expect(stopped).toContainText('继续后执行这一步');
+  await expect(stopped.locator('.operation-controls')).toHaveCount(0);
+  await expect(stopped.getByRole('button',{name:/已暂停，查看运行详情/})).toBeVisible();
   return {workspace,source,target,secondTarget,name,run_id,runPath,headers,report,paused,startedAt};
 }
 

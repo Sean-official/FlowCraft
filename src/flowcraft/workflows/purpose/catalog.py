@@ -24,7 +24,8 @@ _TOPICS = {
     'word': ('文档', '报告', 'docx', 'word', 'document', 'report'),
 }
 _OPERATIONS = {
-    'text.edit': ('替换', '追加', '末尾加', '改成', '换成', 'append', 'replace'),
+    'text.edit': ('替换', '追加', '末尾加', '改成', '换成', '编辑文件', '修改文本', '批量替换', 'append', 'replace', 'edit text'),
+    'text.write': ('写入文件', '写入文本', '新建文本', '保存为文本', '生成文本', 'write text', 'create text'),
     'media.extract_frame': ('抽帧', '取帧', '视频画面', '提取画面', '视频截图', '关键帧', 'extract frame', 'video frame', 'still image'),
     'data.transform': ('百分比', '比率', '占比', '取前', 'percentage', 'ratio'),
     'data.join': ('关联表格', '联表', '对账', '匹配记录', 'join tables'),

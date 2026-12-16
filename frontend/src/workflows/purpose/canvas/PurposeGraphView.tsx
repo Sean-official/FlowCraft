@@ -5,6 +5,7 @@ import {
 } from '@xyflow/react';
 import {Trash2, X} from 'lucide-react';
 import {stable} from '../../../shared/stable';
+import {isCompletedNodeStatus} from '../../../runs/types';
 import {OperationParameters} from './OperationParameters';
 import type {CanvasLayout, SubflowLayout} from '../../types';
 import {
@@ -18,6 +19,7 @@ import {
   orderInput, orderOutput, DATA_EDGE_COLOR, ORDER_EDGE_COLOR, type GraphViewProps,
 } from './graphModel';
 import {GraphActions, StepControls, nodeTypes, edgeTypes} from './graphElements';
+import {buildBoundaries, deliverySource} from './boundaries';
 import {
   positionNodes, buildGraphEdges, canvasGroupId, canvasNodeId, GROUP_PADDING, GROUP_HEADER_HEIGHT, getNodeRect, buildGroupEdges, buildCanvasNodes,
   getCanvasBounds,
@@ -27,10 +29,10 @@ const emptyPositions: Record<string, XYPosition> = {};
 
 const noGroups: NonNullable<GraphViewProps['groups']> = {};
 
-const fitOptions = {padding:.16,maxZoom:1};
+const fitOptions = {padding:.09,maxZoom:1};
 
-function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions,details,groups=noGroups,
-  onChange,onSelect,onSelectStep,onInsert,onDeliverable,onPickFile,onPositionsChange,onSubflowLayoutChange,onViewportChange,problemNode,focus}:GraphViewProps){
+function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,boundaries,runFacts,onRunDetails,pausedMarks,portOptions,details,groups=noGroups,
+  onChange,onSelect,onSelectStep,onInspect,onInsert,onDeliverable,onPickFile,onPositionsChange,onSubflowLayoutChange,onViewportChange,problemNode,focus}:GraphViewProps){
   const element=useRef<HTMLDivElement>(null);
   const [armed,setArmed]=useState<ConnectionSource|null>(null);
   const [dragged,setDragged]=useState<ConnectionSource|null>(null);
@@ -45,6 +47,8 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
   const savedViewport=layout?.viewport??null;
   const appliedViewport=useRef(savedViewport);
   const canvasWidth=useStore(state=>state.height>0?state.width:0);
+  const canvasHeight=useStore(state=>state.height);
+  const density=useStore(state=>state.transform[2]<.58?'overview':state.transform[2]<.84?'compact':'detail');
   const nodesMeasured=useNodesInitialized();
   const fittedLayout=useRef('');
   const structure=stable([graph.nodes.map(node=>node.id),getExecutionEdges(graph)]);
@@ -54,7 +58,12 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
     if(!view.viewportInitialized||stable(savedViewport)===stable(appliedViewport.current))return;
     appliedViewport.current=savedViewport;
     if(savedViewport)void view.setViewport(savedViewport);
-    else void view.fitView(fitOptions);
+    else {
+      // Focus mode removes both side panels. Fit after their new container
+      // has been measured instead of enqueuing a fit with the old width.
+      fittedLayout.current='';
+      autoViewport.current=null;
+    }
   },[savedViewport,view]);
   const fallback=useMemo(()=>positionNodes(graph,false),[graph]);
   const mainEdges=useMemo(()=>buildGraphEdges(graph,undefined,portOptions),[graph,portOptions]);
@@ -105,6 +114,16 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
     model.push(...drawn);
   }
 
+  const active=dragged||armed;
+  if(boundaries&&main.length){
+    const ends=buildBoundaries(main,mainEdges,rects,boundaries,deliverables??[],active);
+    for(const node of ends.nodes){
+      rects.set(node.id,{...node.position,width:node.width!,height:node.height!});
+      scene.push(node);
+    }
+    for(const node of scene)if(ends.sources.has(node.id))node.className='delivery-source';
+    model.push(...ends.edges);
+  }
   const currentScene=useRef({rects,placement});
   currentScene.current={rects,placement};
   useEffect(()=>{
@@ -114,18 +133,25 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
     const frame=requestAnimationFrame(()=>{
       const panel=element.current;
       if(!panel?.clientWidth||!panel.clientHeight)return;
-      const fitKey=panel.clientWidth+':'+structure;
-      if(fittedLayout.current===fitKey)return;
+      const fitKey=panel.clientWidth+':'+panel.clientHeight+':'+structure;
+      const refit=fittedLayout.current===fitKey;
+      if(refit&&stable(view.getViewport())!==stable(autoViewport.current))return;
       const boxes=Array.from(currentScene.current.rects.values());
       if(!boxes.length)return;
+      const bounds=getCanvasBounds(boxes);
+      // Keep the insertion buttons and the delivery route inside the viewport.
+      const padded={...bounds,y:bounds.y-14,height:bounds.height+52};
+      const viewport=getViewportForBounds(padded,panel.clientWidth,panel.clientHeight,.12,fitOptions.maxZoom,fitOptions.padding);
+      // Expanding a compact card can increase its height. Only shrink an existing
+      // auto-fit so crossing a density threshold cannot cause a zoom loop.
+      if(refit&&autoViewport.current&&viewport.zoom>=autoViewport.current.zoom-.001)return;
       fittedLayout.current=fitKey;
       fittingOnOpen.current=true;
-      const viewport=getViewportForBounds(getCanvasBounds(boxes),panel.clientWidth,panel.clientHeight,.12,fitOptions.maxZoom,fitOptions.padding);
       autoViewport.current=viewport;
       void view.setViewport(viewport).finally(()=>{fittingOnOpen.current=false;});
     });
     return ()=>cancelAnimationFrame(frame);
-  },[savedViewport,view,canvasWidth,nodesMeasured,focus?.nodeId,structure]);
+  },[savedViewport,view,canvasWidth,canvasHeight,nodesMeasured,sizes,focus?.nodeId,structure]);
 
   function reveal(parent:string,step?:string,openGroup=false,locate=false){
     const {rects}=currentScene.current;
@@ -252,9 +278,14 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
       order:binding?active.order:active.order.filter(item=>item.source!==source||item.target!==target)});
     setSelectedEdge(null);
   }
-  function selectNode(id:string){
+  function selectNode(id:string,configure=false){
     const node=nodeMap.get(id);
     if(!node)return;
+    if(onInspect&&!configure){
+      if(node.data.parent)setReturnParent(node.data.parent);
+      onInspect(node.data.spec.id,node.data.parent);
+      return;
+    }
     if(node.data.parent){
       setReturnParent(node.data.parent);
       onSelectStep?.(node.data.parent,node.data.spec.id);
@@ -268,7 +299,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
     const scope = group?.graph || graph;
     const locked = data.locked || data.diff === 'removed';
     const configure = () => {
-      selectNode(id);
+      selectNode(id,true);
       requestAnimationFrame(()=>{
         const fields = document.querySelector<HTMLElement>('#workbench-panel-node [data-purpose-config="extraction-fields"]');
         fields?.scrollIntoView({block:'nearest'});
@@ -284,21 +315,38 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
         }}/>
     </div>;
   }
-  const active=dragged||armed;
   const edge=model.find(item=>item.id===selectedEdge);
+  // Follow the consumer, never a pending branch or an unconfirmed delivery.
+  // nodeMap also contains the individual steps of expanded groups.
+  function displayEdge(item:CanvasEdge):CanvasEdge{
+    const {data,source,target}=item;
+    const selected=item.id===selectedEdge;
+    if(running&&data&&!data.problem&&!data.diff&&nodeMap.get(target)?.data.state==='RUNNING'&&
+      (data.boundary==='start'||isCompletedNodeStatus(nodeMap.get(source)?.data.state??''))){
+      return {...item,selected,className:item.className+' wire-active',data:{...data,flowing:true}};
+    }
+    return {...item,selected};
+  }
+  // Branches share a short segment. Keep moving glyphs above it and prefer
+  // the horizontal label when all wires are stationary.
+  const layer=(item:CanvasEdge)=>item.data?.flowing?2:item.data?.boundary?1:
+    -Math.abs((rects.get(item.source)?.y??0)-(rects.get(item.target)?.y??0));
+  const wires=model.map(displayEdge).sort((a,b)=>layer(a)-layer(b));
   const tails=new Set(main.filter(node=>!mainEdges.some(edge=>edge.source===node.id)).map(node=>node.id));
-  return <div ref={element} className="purpose-graph" data-purpose-graph="" onKeyDown={event=>{
+  return <div ref={element} className="purpose-graph" data-purpose-graph="" data-density={density}
+    data-flowing={wires.some(item=>item.data?.flowing)||undefined}
+    data-boundary-selection={boundaries?.selected??undefined} onKeyDown={event=>{
     if(event.key==='Escape'){setArmed(null);setSelectedEdge(null);return;}
     if(!edge||!['Backspace','Delete'].includes(event.key)||!(event.target instanceof Element))return;
     if(event.target.closest('input, textarea, select, [contenteditable]'))return;
     event.preventDefault();
     removeEdge(edge);
   }}>
-    <GraphActions.Provider value={{parameters,label:id=>{const item=nodeMap.get(id);return item?purposeNodeTitle(item.data.spec):'已移除节点';},
+    <GraphActions.Provider value={{parameters,deliverables,runFacts,onRunDetails,label:id=>{const item=nodeMap.get(id);return item?purposeNodeTitle(item.data.spec):'已移除节点';},
       nodeReadOnly:id=>nodeMap.get(id)?.data.locked??true,armed,
       canTarget:target=>canConnect(active,target),arm:source=>setArmed(current=>stable(current)===stable(source)?null:source),
-      finish:target=>commit(armed,target),onInsert:readOnly?undefined:onInsert,onDeliverable:readOnly?undefined:onDeliverable,tails}}>
-      <ReactFlow<DisplayNode,CanvasEdge> nodes={scene} edges={model.map(item=>({...item,selected:item.id===selectedEdge}))}
+      finish:target=>commit(armed,target),onInsert:readOnly||boundaries?.selected==='end'?undefined:onInsert,onDeliverable:readOnly?undefined:onDeliverable,tails}}>
+      <ReactFlow<DisplayNode,CanvasEdge> nodes={scene} edges={wires}
         nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesDraggable={!readOnly} nodesConnectable={!readOnly}
         defaultViewport={layout?.viewport||undefined} fitViewOptions={fitOptions}
         minZoom={.12} maxZoom={1.8} connectionRadius={19} multiSelectionKeyCode={null} deleteKeyCode={null} elevateEdgesOnSelect={false}
@@ -309,6 +357,12 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
         onConnect={connection=>commit(...endpoints(connection))}
         onConnectEnd={(event,connection)=>{
           const from=connection.fromNode&&sourceFor(connection.fromNode.id,connection.fromHandle?.id);
+          if(!connection.isValid&&from?.type==='data'&&boundaries?.assign){
+            const point='changedTouches'in event?event.changedTouches[0]:event;
+            const end=point&&document.elementFromPoint(point.clientX,point.clientY)?.closest('[data-boundary="end"]');
+            const source=deliverySource(from,main);
+            if(source&&end?.closest('[data-purpose-graph]')===element.current)boundaries.assign(source);
+          }
           if(!connection.isValid&&from?.type==='order'){
             const point='changedTouches'in event?event.changedTouches[0]:event;
             const part=point&&document.elementFromPoint(point.clientX,point.clientY)?.closest<HTMLElement>('[data-purpose-graph-node]');
@@ -343,27 +397,32 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
           }else onPositionsChange?.({...layout?.positions,[node.id]:node.position});
           setDuringDrag(emptyPositions);
         }}
-        onNodeClick={(_,node)=>{if(node.type==='purposeGraphNode'){setSelectedEdge(null);selectNode(node.id);}}}
-        onPaneClick={()=>{setArmed(null);setSelectedEdge(null);onSelect?.(null);}}
+        onNodeClick={(_,node)=>{
+          setSelectedEdge(null);
+          if(node.type==='purposeBoundary')setArmed(null);
+          if(node.type==='purposeGraphNode')selectNode(node.id);
+        }}
+        onPaneClick={()=>{setArmed(null);setSelectedEdge(null);boundaries?.open(null);(onInspect??onSelect)?.(null);}}
         onEdgesChange={changes=>{
           const selection=changes.find(change=>change.type==='select'&&change.selected);
           if(selection?.type==='select')setSelectedEdge(selection.id);
         }}
-        onEdgeClick={(_,item)=>{setSelectedEdge(item.id);}}
+        onEdgeClick={(_,item)=>{if(!item.data?.boundary)setSelectedEdge(item.id);}}
         onMoveEnd={(_,position)=>{
           // Clicking a control can also end a zero-distance pan. Keep an untouched view adaptive.
           if (!fittingOnOpen.current && (savedViewport || stable(autoViewport.current)!==stable(position))) {
             onViewportChange?.(position);
           }
         }}
-        ariaLabelConfig={{'node.a11yDescription.default':'按 Enter 选择步骤，按 Tab 浏览材料、结果和其他操作。'}}>
+        ariaLabelConfig={{'node.a11yDescription.default':'按 Enter 选择步骤，按 Tab 浏览材料、结果和其他操作。',
+          'controls.zoomIn.ariaLabel':'放大画布','controls.zoomOut.ariaLabel':'缩小画布','controls.fitView.ariaLabel':'适应画布'}}>
         <Background gap={18} size={1}/>
         <Controls showInteractive={false} aria-label="画布缩放"/>
       </ReactFlow>
     </GraphActions.Provider>
     {returnGroup&&<div className="purpose-canvas-navigation">
       <button className="button secondary purpose-return-anchor" type="button"
-        onClick={()=>{reveal(returnGroup);onSelect?.(returnGroup);}}>回到目标</button>
+        onClick={()=>{reveal(returnGroup);(onInspect??onSelect)?.(returnGroup);}}>回到目标</button>
       {clippedStepToggle===returnGroup&&returnDetails&&<StepControls fixed id={returnGroup} title={groups[returnGroup].title}
         steps={returnDetails.steps} expanded onToggle={()=>{
           returnDetails.toggle();
@@ -372,7 +431,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,pausedMarks,portOptions
         }} />}
     </div>}
     {!readOnly&&armed&&<div className="purpose-graph-notice" role="status">
-      {armed.type==='data'?'请选择接收此结果的材料项':'请选择接下来要运行的步骤'}
+      {armed.type==='data'?(boundaries?.assign&&deliverySource(armed,main)?'选择接收材料的步骤，或点「结束」交付此文件':'请选择接收此结果的材料项'):'请选择接下来要运行的步骤'}
       <button type="button" className="purpose-icon-button" aria-label="取消连线" onClick={()=>setArmed(null)}><X size={15}/></button>
     </div>}
     {!readOnly&&edge?.deletable&&<div className="purpose-graph-notice">

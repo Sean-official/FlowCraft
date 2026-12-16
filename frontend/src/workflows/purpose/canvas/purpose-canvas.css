@@ -1,18 +1,18 @@
 .purpose-graph {
-  --purpose-execution-completed: #ccebd8;
-  --purpose-execution-pending: #e9edf2;
+  --purpose-execution-completed: var(--node-complete);
+  --purpose-execution-pending: var(--node-pending);
   --purpose-execution-running: linear-gradient(to right, var(--purpose-execution-completed) 50%, var(--purpose-execution-pending) 50%);
-  --purpose-execution-approval: #fff0d4;
+  --purpose-execution-approval: var(--warning-bg);
   position: relative;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  --purpose-data: #326fbc;
-  --purpose-order: #788594;
+  --purpose-data: var(--wire);
+  --purpose-order: var(--order-wire);
 }
 
-.purpose-graph .react-flow { background: transparent; --xy-background-pattern-dots-color-default: #c5d2df; }
+.purpose-graph .react-flow { background: transparent; --xy-background-pattern-dots-color-default: var(--grid); }
 .purpose-graph .react-flow__edges { overflow: visible; }
 .purpose-graph .react-flow__node:focus-visible > .purpose-card {
   outline: 3px solid var(--primary, #155eef);
@@ -22,11 +22,11 @@
 /* The library and the canvas use the same accents. Execution status has its own palette. */
 [data-operation] { --operation-color: var(--primary); }
 :is([data-operation^="file."], [data-operation^="text."], [data-operation^="browser."],
-    [data-operation^="document."], [data-operation^="archive."]) { --operation-color: #3169c7; }
+    [data-operation^="document."], [data-operation^="archive."]) { --operation-color: var(--node-input); }
 :is([data-operation="data.transform"], [data-operation^="json."], [data-operation="content"],
-    [data-operation="purpose"], [data-operation^="excel."]) { --operation-color: #7150c5; }
-:is([data-operation="data.chart"], [data-operation^="image."], [data-operation^="media."]) { --operation-color: #b55c11; }
-[data-operation="computer"] { --operation-color: #a13c87; }
+    [data-operation="purpose"], [data-operation^="excel."]) { --operation-color: var(--node-process); }
+:is([data-operation="data.chart"], [data-operation^="image."], [data-operation^="media."]) { --operation-color: var(--node-media); }
+[data-operation="computer"] { --operation-color: var(--node-app); }
 
 .purpose-card {
   --purpose-card-muted: var(--muted, #475467);
@@ -34,7 +34,7 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  border: 1px solid #cbd6e4;
+  border: 1px solid var(--node-border);
   border-radius: 14px;
   background: var(--surface, #fff);
   color: var(--text, #202a36);
@@ -50,18 +50,18 @@
 }
 
 .purpose-card:is([data-execution-state=SUCCEEDED], [data-execution-state=REUSED]) {
-  --purpose-card-status: #075235;
+  --purpose-card-status: var(--success);
   background-color: var(--purpose-execution-completed);
-  background-image: linear-gradient(150deg, #ffffffde, #ffffff9c);
-  border-color: #82c5ac;
+  background-image: linear-gradient(150deg, color-mix(in srgb,var(--surface) 85%,transparent),color-mix(in srgb,var(--surface) 55%,transparent));
+  border-color: var(--complete-border);
 }
 .purpose-card:is([data-execution-state=SUCCEEDED], [data-execution-state=REUSED]) .purpose-card-header {
-  background: color-mix(in srgb, var(--purpose-execution-completed) 75%,white);
+  background: color-mix(in srgb, var(--purpose-execution-completed) 75%,var(--surface));
 }
 .purpose-card[data-execution-state=PAUSED] .purpose-card-header { background: var(--warning-bg); }
 
 .purpose-card[data-execution-state=RUNNING] {
-  --purpose-card-status: #065d58;
+  --purpose-card-status: var(--primary-hover);
   background: var(--purpose-execution-running);
   border-color: var(--primary);
   box-shadow: 0 0 0 4px #12aa921f, 0 5px 24px #0a827c24;
@@ -69,11 +69,11 @@
 
 .purpose-card:is([data-execution-state=PENDING], [data-execution-state=QUEUED]) {
   background: var(--purpose-execution-pending);
-  border-color: #aab5c4;
+  border-color: var(--pending-border);
 }
 
 .purpose-card[data-execution-state=WAITING_APPROVAL] {
-  --purpose-card-status: #874009;
+  --purpose-card-status: var(--warning);
   background: var(--purpose-execution-approval);
   border-color: #c28e46;
 }
@@ -114,16 +114,26 @@
 .purpose-card-title { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; padding-inline: 4px; }
 .purpose-card-title > svg {
   flex: 0 0 auto; box-sizing: content-box; padding: 5px; border-radius: 8px;
-  color: var(--operation-color); background: color-mix(in srgb,var(--operation-color) 12%,white);
+  color: var(--operation-color); background: color-mix(in srgb,var(--operation-color) 12%,var(--surface));
 }
 .purpose-card[data-execution-state] .purpose-card-title > svg {
-  background: #ffffffc9; color: var(--purpose-card-status,var(--muted));
+  background: var(--surface); color: var(--purpose-card-status,var(--muted));
 }
 .purpose-card-title strong { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .purpose-card:not([data-execution-state]) .purpose-card-header {
-  background: linear-gradient(105deg, color-mix(in srgb, var(--operation-color) 7%, white), #ffffff95);
+  background: linear-gradient(105deg, color-mix(in srgb, var(--operation-color) 7%, var(--surface)), transparent);
 }
 .purpose-card .operation-controls:empty { display: none; }
+/* Collapsing a node changes only its presentation. Ports stay mounted for connections. */
+.purpose-graph:not([data-density=detail]) .purpose-card:not(.selected):not(:focus-within) .operation-controls,
+.purpose-graph[data-density=overview] .purpose-card:not(.selected):not(:focus-within) .node-facts {
+  display: none;
+}
+.purpose-graph[data-density=overview] .purpose-card-title strong { font-size: 18px; }
+.purpose-graph[data-density=overview] .purpose-card:not(.selected):not(:focus-within):not(:hover) .purpose-port:not(.missing) .purpose-port-button {
+  visibility: hidden;
+}
+.purpose-graph[data-density=overview] .purpose-card-footer .node-status { font-size: 16px; }
 .operation-controls { margin: 4px 11px 10px; }
 .operation-fields { display: grid; gap: 6px; font-size: 12px; color: var(--purpose-card-muted); }
 .operation-fields > div:first-child { display: flex; align-items: center; justify-content: space-between; }
@@ -134,7 +144,7 @@
 .operation-fields .extraction-fields-actions button { padding: 4px 6px; font-size: 12px; min-height: 28px; }
 .operation-fields .extraction-field-warning { margin: 0; color: var(--warning); overflow-wrap: anywhere; }
 .operation-param { display: grid; gap: 4px; font-size: 12px; color: var(--purpose-card-muted); }
-.operation-param :is(button,select), .operation-library select {
+.operation-param :is(button,select) {
   min-width: 0;
   width: 100%;
   min-height: 32px;
@@ -148,18 +158,39 @@
   border-radius: 6px;
 }
 .operation-param button { display: flex; align-items: center; gap: 6px; }
+.operation-param:has(select) { grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 9px; }
 .operation-param button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .operation-param :is(button,select):disabled { cursor: default; background: transparent; border-color: transparent; opacity: 1; padding-inline: 0; }
 .operation-param :is(button,select):enabled:hover { border-color: var(--primary); cursor: pointer; }
 .operation-param svg { flex: none; color: var(--purpose-card-action); }
-.operation-library:not(:empty) { display: grid; gap: 7px; margin-block: 12px 18px; }
-.operation-library > div { display: grid; align-items: center; gap: 7px; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); }
-.operation-library small { grid-column: 1 / -1; color: var(--muted); }
-.operation-library .tool-button { margin: 0; }
 .operation-file-dialog .workspace-panel { overflow: auto; min-height: 0; max-height: min(65vh,550px); }
 .operation-file-dialog .workspace-entries { min-height: 160px; }
-@media(max-width:400px){.operation-library > div { grid-template-columns:1fr; }}
-.purpose-card-description { margin: 0 11px 8px; color: var(--purpose-card-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-facts {
+  display: grid; gap: 5px; margin: 3px 11px 10px; font-size: 12px; line-height: 1.55;
+}
+.node-facts > div { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px; }
+.node-facts dt { color: var(--purpose-card-muted); }
+.node-facts dd {
+  margin: 0; text-align: left; text-wrap: balance; overflow-wrap: anywhere; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.purpose-graph[data-density=compact] .purpose-card:not(.selected) .node-facts dd { -webkit-line-clamp: 1; }
+.purpose-graph[data-density=detail] .purpose-card:has(.operation-fields,.operation-param button) .node-facts,
+.purpose-card:is(.selected,:focus-within):has(.operation-fields,.operation-param button) .node-facts { display: none; }
+/* A paused plan can open beside the review panel. Keep the file name
+   actionable when the extra endpoints make the canvas fit more tightly. */
+.paused-plan-edit ~ .canvas .purpose-graph[data-density=compact] .purpose-card .operation-controls:has(.operation-param button) {
+  display: block;
+}
+.paused-plan-edit ~ .canvas .purpose-graph[data-density=compact] .purpose-card:has(.operation-param button) .node-facts {
+  display: none;
+}
+.operation-configure { display: flex; justify-content: end; margin-top: -5px; }
+.operation-configure button { gap: 5px; }
+.purpose-card .purpose-card-footer button.node-status {
+  border: 1px solid currentColor; min-height: 25px; padding: 2px 7px; cursor: pointer;
+}
+.purpose-card .purpose-card-footer button.node-status:hover { text-decoration: underline; }
 
 .purpose-icon-button, .purpose-text-button, .purpose-port-button {
   display: inline-flex;
@@ -186,6 +217,11 @@
 .purpose-ports { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding-block: 4px; border-block-start: 1px solid var(--border, #e5e8ec); }
 .purpose-port { position: relative; display: flex; align-items: center; min-width: 0; min-height: 25px; padding-inline: 7px; }
 .purpose-port-out { justify-content: flex-end; }
+.purpose-port-out .purpose-deliverable-button { display: inline-flex; flex: none; align-items: center; color: var(--subtle); }
+.purpose-port-out .purpose-deliverable-button[data-declared=true] { color: var(--primary); }
+@media (hover:hover) {
+  .purpose-card:not(:hover,:focus-within,.selected) .purpose-deliverable-button[data-declared=false] { display:none; }
+}
 .purpose-deliverable-button { min-width: 20px; padding-inline: 2px; }
 .purpose-port-button { display: block; max-width: 100%; min-width: 0; min-height: 24px; padding: 2px 4px; text-align: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .purpose-port-button:disabled { cursor: default; color: var(--purpose-card-muted); opacity: 1; }
@@ -211,7 +247,7 @@
 .purpose-card .purpose-card-footer .node-status {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 12px;
   color: var(--purpose-card-status, var(--purpose-card-muted)); font-size: inherit; font-weight: 600;
-  background: color-mix(in srgb, currentColor 9%, white);
+  background: color-mix(in srgb, currentColor 9%, var(--surface));
 }
 .purpose-step-controls { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .purpose-step-toggle { gap: 3px; padding-inline: 6px; border-color: var(--border, #e5e8ec); }
@@ -281,7 +317,7 @@
   width: 100%;
   min-width: 0;
   padding: 4px 6px;
-  border: 1px solid #cdd4de;
+  border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--surface, #fff);
   color: var(--text, #202a36);

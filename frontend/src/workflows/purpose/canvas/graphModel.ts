@@ -1,8 +1,9 @@
 import type {ReactNode} from 'react';
+import type {NodeFact} from '../nodeFacts';
 import type {Edge, Node} from '@xyflow/react';
 import {STATUS} from '../../../runs/types';
 import type {PausedPlanMark, PausedPlanMarks} from '../../../runs/plan/pausedPlanScope';
-import type {CanvasLayout, OutputRef, SubflowLayout} from '../../types';
+import type {CanvasLayout, OutputRef, SubflowLayout, WorkflowDeliverable} from '../../types';
 import type {PurposeBinding, PurposeGraph, PurposeGraphNode, PurposePortKind, PurposePortOptions, PurposeSubflow} from '../types';
 
 export type ConnectionSource = {type: 'data'; node: string; output: string} | {type: 'order'; node: string};
@@ -34,7 +35,21 @@ export type CanvasNode = Node<{
   locked: boolean;
 }, 'purposeGraphNode'>;
 export type GroupNode = Node<{parent:string; title:string; controls?:ReactNode}, 'purposeInlineGroup'>;
-export type DisplayNode = CanvasNode | GroupNode;
+export type BoundaryKind = 'start' | 'end';
+export type BoundaryControls = {
+  selected: BoundaryKind | null;
+  caption: string;
+  open: (kind:BoundaryKind|null) => void;
+  assign?: (source:OutputRef) => void;
+};
+export type BoundaryNode = Node<{
+  kind: BoundaryKind;
+  caption?: string;
+  active: boolean;
+  accepting: boolean;
+  open: () => void;
+}, 'purposeBoundary'>;
+export type DisplayNode = CanvasNode | GroupNode | BoundaryNode;
 export type InlinePurposeGroup = {
   title: string;
   suggestionId?: string | null;
@@ -53,6 +68,9 @@ export type CanvasEdge = Edge<{
   type: 'data' | 'order';
   binding?: PurposeBinding;
   explicit: boolean;
+  boundary?: BoundaryKind | 'delivery';
+  viaY?: number;
+  flowing?: boolean;
   diff?: PreviewChange;
   problem?: string;
   group?: string;
@@ -71,6 +89,11 @@ export function executionStatusLabel(state: string) {
 }
 
 export type GraphViewProps = {
+  running?: boolean;
+  boundaries?: BoundaryControls;
+  deliverables?:readonly WorkflowDeliverable[];
+  runFacts?:ReadonlyMap<string,NodeFact>;
+  onRunDetails?:()=>void;
   graph: PurposeGraph;
   layout?: CanvasLayout;
   selected?: string | null;
@@ -83,6 +106,7 @@ export type GraphViewProps = {
   onChange: (graph: PurposeGraph) => void;
   onSelect?: (id: string | null) => void;
   onSelectStep?: (parent: string, step: string) => void;
+  onInspect?: (node: string|null, parent?:string) => void;
   onPickFile?: (node:string, parent?:string) => void;
   onInsert?: (source: string, target?: string) => void;
   onDeliverable?: (source: OutputRef) => void;

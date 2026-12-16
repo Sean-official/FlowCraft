@@ -3,6 +3,27 @@ import re
 import unicodedata
 
 
+ITEM_CONTAINERS = {'listitem': ('list',), 'treeitem': ('tree',),
+                   'dataitem': ('datagrid', 'table'), 'tabitem': ('tab',)}
+
+
+def in_viewport(control, container):
+    x, y, width, height = control.bounds
+    left, top, viewport_width, viewport_height = container.bounds
+    return (x < left + viewport_width and x + width > left
+            and y < top + viewport_height and y + height > top)
+
+
+def scope_complete(capture):
+    """A partial tree cannot establish uniqueness or absence."""
+    private = getattr(capture, 'private', None)
+    private = private if isinstance(private, dict) else {}
+    return (not private.get('controls_truncated')
+            and private.get('scope_complete') is not False
+            and not private.get('root_info', {}).get('controls_truncated')
+            and (private.get('uia_readback') or {}).get('status') != 'incomplete')
+
+
 def normalized(value):
     return ' '.join(unicodedata.normalize('NFKC', value or '').casefold().split())
 

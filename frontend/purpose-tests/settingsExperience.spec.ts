@@ -61,7 +61,11 @@ test('table settings save visual filters, sorting and row limits alongside exist
     select:['客户','金额'], types:{金额:'number'}, sort:[{column:'金额',direction:'desc'}], limit:1,
   });
   expect(saved.bindings).toEqual(workflow.bindings);
-  await expect(card).toContainText('2 个筛选条件 · 按 1 列排序 · 最多 1 行');
+  const facts=card.getByLabel('节点要点');
+  await expect(facts).toContainText('按客户保留首条');
+  await expect(facts).toContainText('状态 等于 「已付款」，金额 > 100');
+  await expect(facts).toHaveAttribute('title',/金额 大于 100/);
+  await expect(facts).toHaveAttribute('title',/金额 降序 · 取前 1 行/);
 
   await open();
   await expect(panel.getByText('金额 大于 100',{exact:true})).toBeVisible();

@@ -263,7 +263,7 @@ button, input, select, textarea { font-family: inherit; }
 .studio-shell .tool-button strong { flex: 1; font-size: 13px; font-weight: 600; }
 .studio-shell .tool-symbol {
   width: 28px; height: 28px; border-radius: 8px;
-  color: var(--operation-color, var(--primary)); background: color-mix(in srgb,currentColor 10%,white);
+  color: var(--operation-color, var(--primary)); background: color-mix(in srgb,currentColor 10%,var(--surface));
 }
 
 .studio-shell .center-panel { min-width: 0; min-height: 0; overflow-y: auto; background: var(--canvas); container: workbench-canvas / inline-size; }
@@ -349,14 +349,14 @@ button, input, select, textarea { font-family: inherit; }
 .studio-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .studio-shell .canvas { min-height: 225px; flex: 1 0 225px; background: var(--canvas); }
 .studio-shell .react-flow__controls {
-  border-radius: 11px; box-shadow: var(--shadow-md) !important; border-color: #d2ddeb;
+  border-radius: 11px; box-shadow: var(--shadow-md) !important; border-color: var(--border);
 }
 .studio-shell .react-flow__controls-button {
   width: 30px !important; height: 30px !important; fill: var(--muted) !important;
 }
 .studio-shell .react-flow__controls-button:hover { background: var(--primary-soft); }
 .studio-shell .studio-canvas-actions .button {
-  box-shadow: var(--shadow-md); border-color: #d2ddeb; color: var(--text);
+  box-shadow: var(--shadow-md); border-color: var(--border); color: var(--text);
 }
 .studio-canvas-actions .button svg { color: var(--primary); }
 .studio-canvas-actions {
@@ -510,7 +510,7 @@ button, input, select, textarea { font-family: inherit; }
 .studio-context .parameter { margin-bottom: 14px; }
 .studio-context :is(.inspector-description, .inspector-section-label, .parameter label) { color: var(--muted); font-size: 13px; }
 .studio-context .purpose-settings > details > summary { font-size: 13px; padding-block: 3px; color: var(--muted); }
-.studio-context .purpose-settings fieldset { background: #f9fbfd; }
+.studio-context .purpose-settings fieldset { background: var(--canvas); }
 .studio-context .purpose-settings legend { color: var(--text); font-size: 14px; }
 .studio-context .inspector-empty { padding: 32px 4px; }
 .studio-context .inspector-empty > h3 { margin: 8px 0; font-size: 14px; color: var(--text); }
@@ -652,7 +652,7 @@ button, input, select, textarea { font-family: inherit; }
 .edit-task-goal header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .edit-task-goal h2 { margin: 0; font-size: 14px; }
 .edit-task-goal .task-composer textarea { min-height: 64px; }
-.result-file { display: flex; align-items: center; gap: 10px; padding: 12px 10px; margin: 6px 0; border: 1px solid var(--border); border-radius: 9px; background: #f8fbf9; }
+.result-file { display: flex; align-items: center; gap: 10px; padding: 12px 10px; margin: 6px 0; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
 .result-file:hover { border-color: var(--primary); }
 .result-file strong { overflow-wrap: anywhere; }
 .intermediate-files { margin: 10px 0 16px; font-size: 12px; color: var(--muted); }

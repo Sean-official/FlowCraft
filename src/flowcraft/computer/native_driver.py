@@ -17,6 +17,7 @@ from pathlib import PureWindowsPath
 import time
 from typing import Callable, Mapping
 
+from flowcraft.computer.control_query import ITEM_CONTAINERS, in_viewport, scope_complete
 from flowcraft.execution.failures import tagged
 from flowcraft.computer.diagnostic_stages import failure_point
 from flowcraft.computer.screenshot_surface import ScreenshotAccess
@@ -85,6 +86,31 @@ def _normal_text(value, class_name='', *, paragraph_end=True):
         value = value.replace('\r\n', '\n').replace('\r', '\n')
         if paragraph_end and value.endswith('\n'): value = value[:-1]
     return value
+
+
+def _edit_selection(state):
+    """Map the native selection to Python string offsets without splitting a surrogate pair."""
+    encoded = state.value.encode('utf-16-le')
+    try:
+        return tuple(len(encoded[:offset * 2].decode('utf-16-le')) for offset in state.selection)
+    except UnicodeDecodeError:
+        return None
+
+
+def _scroll_position(info, axis):
+    position = info.get('scroll')
+    if (not isinstance(position, (tuple, list)) or len(position) != 2
+            or any(type(value) not in {float, int} or not math.isfinite(value) or not -1 <= value <= 100
+                   for value in position)
+            or position[axis] < 0):
+        return None
+    return position
+
+
+def _same_control(before, after):
+    return after.enabled and not after.sensitive and (
+        before.id, before.role, before.label, before.automation_id, before.container_id
+    ) == (after.id, after.role, after.label, after.automation_id, after.container_id)
 
 
 def _window_exists(hwnd):
@@ -321,7 +347,7 @@ class _UIAProvider:
                     elif text_pattern is not None:
                         value = self._optional(lambda:_normal_text(text_pattern.DocumentRange.GetText(2049), info['class_name']))
                     if value is not None and len(value) > 2048: value = None
-                info.update(ancestors=ancestors, value=value, root_class=root_class,
+                info.update(ancestors=ancestors, value=value, root_class=root_class, sensitive_ancestor=sensitive_ancestor,
                     grid_position=self._optional(lambda:(int(grid_item.CurrentRow),int(grid_item.CurrentColumn)))
                         if grid_item is not None else None,
                     grid_id=self._optional(lambda:_runtime_id(grid_item.CurrentContainingGrid))
@@ -585,11 +611,11 @@ class GenericNativeBackend:
         return None
 
     def _container(self, context, info, geometry):
-        role = REORDER_ROLES.get(info.get('role'))
-        if role is None:return None, None
+        roles = ITEM_CONTAINERS.get(info.get('role'), ())
+        if not roles:return None, None
         ancestors = info.get('ancestors', [])
         for index, ancestor in enumerate(ancestors):
-            if ancestor.get('role') == role:
+            if ancestor.get('role') in roles:
                 container = {**ancestor, 'ancestors': ancestors[index + 1:]}
                 identity = self._identity(context, container)
                 if identity is not None and self._bounds(container, geometry) is not None:
@@ -643,6 +669,7 @@ class GenericNativeBackend:
             grid_id = digest((context.scope,info['grid_id'])) if info.get('grid_id') else None
             capabilities = []
             edit_state = None
+            text_selection = None
             if role in {'list', 'listitem'}:
                 hwnd = info.get('hwnd')
                 parent_hwnd = container.get('hwnd') if container else None
@@ -669,6 +696,11 @@ class GenericNativeBackend:
                         and family not in {'renderer', 'native_edit_context'} and info.get('pid') == context.binding.pid):
                     capabilities.append('type_text.replace')
                 if info.get('scroll') is not None and any(info.get('scrollable', ())): capabilities.append('scroll')
+                if (container_id is not None and not info.get('sensitive_ancestor')
+                        and info.get('supports_selection') and type(info.get('selected')) is bool
+                        and info.get('pid') == context.binding.pid and (info.get('runtime_id') or info.get('hwnd'))
+                        and callable(getattr(provider, 'select', None))):
+                    capabilities.append('select_item')
                 if (info.get('role') == 'edit' and info.get('hwnd')
                         and info.get('pid') == context.binding.pid and not info.get('read_only')
                         and info.get('class_name', '').lower() == 'edit'
@@ -687,6 +719,11 @@ class GenericNativeBackend:
                             capabilities.append('key_combo.select_all')
                         if edit_state.can_undo:
                             capabilities.append('key_combo.undo')
+                        if (value == edit_state.value and value and not info.get('sensitive_ancestor')
+                                and callable(getattr(context.native, 'edit_select_range', None))):
+                            text_selection = _edit_selection(edit_state)
+                            if text_selection is not None:
+                                capabilities.append('select_text')
                 group = _reorder_group(info) if context.drag_reorder and info.get('name') else None
                 if group is not None:
                     hwnd = group[0]
@@ -735,7 +772,8 @@ class GenericNativeBackend:
                 bool(info.get('enabled', True)), bool(info.get('focused')), value if not sensitive else None,
                 info.get('selected'), tuple(capabilities), signature, sensitive, toggle_state, expand_state,
                 info.get('automation_id') or None, grid_position, grid_id,
-                caret_at_line_end=caret_at_line_end, container_id=container_id, intents=tuple(intents))
+                caret_at_line_end=caret_at_line_end, container_id=container_id, intents=tuple(intents),
+                text_selection=text_selection)
             entries[id] = {**row, 'info': info, 'control': control, 'edit_state': edit_state}
             # Clear these shared dictionaries in-place at close, including
             # target refreshes still referenced by a prepared action/traceback.
@@ -771,7 +809,9 @@ class GenericNativeBackend:
         return geometry, provider, entries, tuple(controls), root_info
 
     def capture(self):
-        deadline = time.monotonic() + 1
+        # A native file picker can disable its owner while the shell builds the
+        # dialog. Only the read-only selection loop uses this allowance.
+        deadline = time.monotonic() + 4
         context = self._capture_context(deadline)
         try:
             return self._capture(context)
@@ -1196,6 +1236,72 @@ class GenericNativeBackend:
         x, y, width, height = control.bounds
         return x <= point[0] < x + width and y <= point[1] < y + height
 
+    def _prepare_select_item(self, capture, entry):
+        target = entry['control']
+        parent = self._private(capture)['entries'].get(target.container_id)
+        if (not scope_complete(capture) or 'select_item' not in target.capabilities
+                or target.selected is not False or parent is None):
+            raise Unsupported('Selection requires an observed unselected item with semantic selection readback')
+        container = parent['control']
+        if (not container.enabled or container.sensitive or not in_viewport(target, container)
+                or parent['info'].get('pid') != capture.binding['pid']):
+            raise Unsupported('Selection requires a visible item inside an owned container')
+        self._live(capture, container, preparing=True)
+        self._live(capture, target, preparing=True)
+
+        def perform():
+            self._live(capture, container)
+            _, provider, live = self._live(capture, target)
+            provider.select(live)
+
+        def verify(after):
+            if after.binding != capture.binding or after.scope != capture.scope:
+                raise Conflict('Owned window changed while verifying selection')
+            if not scope_complete(after):
+                return False
+            entries = self._private(after)['entries']
+            item, owner = entries.get(target.id), entries.get(container.id)
+            return (VerificationEvidence.TARGET_SELECTED
+                    if item and owner and _same_control(target, item['control'])
+                    and _same_control(container, owner['control']) and item['control'].selected is True else False)
+
+        return PreparedAction('native_uia_selection', 'unknown', target, perform, verify,
+            {'driver': 'owned_native', 'target_id': target.id, 'container_id': container.id,
+             'container_signature': container.signature, 'method': 'UIA SelectionItemPattern.Select'})
+
+    def _prepare_select_text(self, action, capture, entry):
+        target, state, hwnd = entry['control'], entry['edit_state'], entry['info'].get('hwnd')
+        selection = action.text_selection_range(target.value)
+        if (not scope_complete(capture) or 'select_text' not in target.capabilities or state is None
+                or not target.focused or selection is None or target.text_selection == selection):
+            raise Unsupported('Text selection needs a focused native Edit and a new range within the observed value')
+        self._live(capture, target, preparing=True)
+        native_range = tuple(len(state.value[:offset].encode('utf-16-le')) // 2 for offset in selection)
+
+        def perform():
+            context, _, live = self._live(capture, target)
+            if live['info'].get('hwnd') != hwnd or live['edit_state'] != state:
+                raise Conflict('Observed edit changed before selection')
+            context.native.edit_select_range(hwnd, *native_range)
+
+        def verify(after):
+            if after.binding != capture.binding or after.scope != capture.scope:
+                raise Conflict('Owned window changed while verifying text selection')
+            if not scope_complete(after):
+                return False
+            item = self._private(after)['entries'].get(target.id)
+            if item is None or item['info'].get('hwnd') != hwnd:
+                return False
+            current = item['control']
+            if (_same_control(target, current) and current.focused and current.value == target.value
+                    and current.text_selection == selection):
+                return (VerificationEvidence.ALL_TEXT_SELECTED if selection == (0, len(target.value))
+                        else VerificationEvidence.TEXT_RANGE_SELECTED)
+            return False
+
+        return PreparedAction('native_edit_message', 'interaction', target, perform, verify,
+            {'driver': 'owned_native', 'target_id': target.id, 'method': 'EM_SETSEL', 'selection': list(selection)})
+
     def prepare(self, action: ComputerAction, observation: Observation):
         action = ComputerAction.model_validate(action)
         capture = observation.capture; private = self._private(capture)
@@ -1211,7 +1317,8 @@ class GenericNativeBackend:
             raise Denied('Pixel input options require an admitted screenshot-only surface')
         if reader := private.get('local_visual_reader'):
             return reader.prepare(action,capture,self)
-        if action.action not in {'click', 'open', 'type_text', 'press_key', 'scroll', 'drag', 'key_combo'}:
+        if action.action not in {'click', 'open', 'type_text', 'press_key', 'scroll', 'drag', 'key_combo',
+                                 'select_item', 'select_text'}:
             raise Unsupported('Native backend has no such operation')
         if action.target:
             entry = private['entries'].get(action.target)
@@ -1230,6 +1337,10 @@ class GenericNativeBackend:
         if not target.enabled or target.sensitive: raise Denied('Control is disabled or sensitive')
         if action.action == 'drag':
             return self._prepare_drag(action, capture, entry, prepared_context)
+        if action.action == 'select_item':
+            return self._prepare_select_item(capture, entry)
+        if action.action == 'select_text':
+            return self._prepare_select_text(action, capture, entry)
         enter = action.action == 'press_key' and action.key == 'Enter'
         if enter and target.role != 'listitem':
             lists = [item for item in info.get('ancestors', []) if item.get('role') == 'list']
@@ -1363,13 +1474,30 @@ class GenericNativeBackend:
                 def verify(after):
                     item = after_entry(after)
                     return VerificationEvidence.VALUE_MATCH if item and item['control'].value == action.text else False
+                def failure_readback():
+                    # A value provider can fail after modifying the field. Observe a
+                    # fresh owned control once, without treating this as a receipt.
+                    after = self.capture()
+                    if (after.binding != capture.binding or after.scope != capture.scope
+                            or not scope_complete(after)):
+                        return 'unavailable'
+                    item = after_entry(after)
+                    if item is None or not _same_control(target, item['control']):
+                        return 'unavailable'
+                    value = item['control'].value
+                    if value is None:
+                        return 'unavailable'
+                    if value == action.text:
+                        return 'requested_value_observed'
+                    return 'previous_value_observed' if value == target.value else 'different_value_observed'
                 backend, method = 'native_uia_value', 'UIA ValuePattern.SetValue'
                 if target.role == 'property':
                     backend, method = 'native_uia_legacy_value', 'UIA LegacyIAccessiblePattern.SetValue'
                 elif legacy_replace:
                     backend, method = 'native_legacy_keyboard_replace', 'Legacy focus / private Ctrl+A / WM_CHAR'
                 return PreparedAction(backend, 'interaction', target, perform, verify,
-                                      {**metadata, 'method': method, 'mode': 'replace'})
+                                      {**metadata, 'method': method, 'mode': 'replace'},
+                                      readback_on_failure=failure_readback)
             if ('type_text.insert' not in target.capabilities or not target.focused or info.get('selection') is None
                     or any(not char.isprintable() for char in action.text)):
                 raise Unsupported('Literal insertion requires a focused supported editor with a known selection')
@@ -1394,9 +1522,8 @@ class GenericNativeBackend:
                 {**metadata, 'method': 'WM_CHAR UTF-16 units', 'mode': 'insert', 'selection_before': list(info['selection'])})
         if action.action == 'scroll':
             axis = 0 if action.direction in {'left', 'right'} else 1
-            scroll = info.get('scroll')
-            if ('scroll' not in target.capabilities or scroll is None or not info.get('scrollable', (False, False))[axis]
-                    or len(scroll) != 2 or not all(isinstance(v, (float, int)) and math.isfinite(v) and -1 <= v <= 100 for v in scroll)):
+            scroll = _scroll_position(info, axis)
+            if ('scroll' not in target.capabilities or scroll is None or not info.get('scrollable', (False, False))[axis]):
                 raise Unsupported('Control has no observed scrolling percentage on this axis')
             increasing = action.direction in {'right', 'down'}
             if (increasing and scroll[axis] >= 100) or (not increasing and scroll[axis] <= 0):
@@ -1405,7 +1532,10 @@ class GenericNativeBackend:
                 _, provider, live = self._live(capture, target)
                 provider.scroll(live, action.direction, action.amount)
             def verify(after):
-                item = after_entry(after); current = item['info'].get('scroll') if item else None
+                if after.binding != capture.binding or after.scope != capture.scope or not scope_complete(after):
+                    return False
+                item = after_entry(after)
+                current = _scroll_position(item['info'], axis) if item and _same_control(target, item['control']) else None
                 return (VerificationEvidence.SCROLL_CHANGED if current
                         and (current[axis] > scroll[axis] if increasing else current[axis] < scroll[axis])
                         and current[1 - axis] == scroll[1 - axis] else False)

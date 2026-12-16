@@ -6,15 +6,16 @@ continuations use only the original live session and saved, unconsumed action.
 
 from __future__ import annotations
 
-from typing import Literal
 from copy import deepcopy
+from dataclasses import dataclass, field
 from threading import Lock
 import time
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flowcraft.computer.session import NeedsApproval
-from flowcraft.computer.control_query import same_display_name
+from flowcraft.computer.control_query import ITEM_CONTAINERS, in_viewport, same_display_name, scope_complete
 from flowcraft.computer.local_visual import LocalVisualTask
 from flowcraft.execution.file_policy import Conflict, Denied, ReplayBlocked, Unsupported
 from flowcraft.computer.protocol import Capture, ComputerAction, LIST_FOCUS_UNCONFIRMED, Shortcut
@@ -29,14 +30,14 @@ class _Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
-class Target(_Strict):
+class _Selector(_Strict):
     role: str | None = Field(default=None, min_length=1, max_length=100)
     label: str | None = Field(default=None, min_length=1, max_length=512)
     label_match: Literal['name'] | None = Field(default=None, exclude_if=lambda value: value is None)
     automation_id: str | None = Field(default=None, min_length=1, max_length=256)
     capability: Literal[
         "click", "open", "type_text", "type_text.insert", "type_text.replace", "press_key", "scroll", "drag",
-        "key_combo.select_all", "key_combo.undo",
+        "key_combo.select_all", "key_combo.undo", "select_item", "select_text",
     ] | None = None
 
     @model_validator(mode="after")
@@ -60,6 +61,18 @@ class Target(_Strict):
         )
 
 
+class Target(_Selector):
+    """Optionally narrow a row or item to one observed container, never by ordinal."""
+    container: _Selector | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def matches(self, control, *, parent=None) -> bool:
+        if self.container is not None and (
+            parent is None or control.container_id != parent.id or not self.container.matches(parent)
+        ):
+            return False
+        return super().matches(control)
+
+
 class DesiredField(_Strict):
     """A readable property of the exact selected form control."""
     selected: bool | None = None
@@ -74,7 +87,8 @@ class DesiredField(_Strict):
 
 
 class TaskStep(_Strict):
-    action: Literal["click", "open", "type_text", "press_key", "scroll", "drag", "key_combo"]
+    action: Literal["click", "open", "type_text", "press_key", "scroll", "drag", "key_combo",
+                    "scroll_into_view", "select_item", "select_text"]
     target: Target
     text: str | None = None
     artifact_file: Literal["input_name","output_name","input_path","output_path"] | None = Field(
@@ -90,9 +104,15 @@ class TaskStep(_Strict):
     to_x: int | None = Field(default=None, exclude_if=lambda value: value is None)
     to_y: int | None = Field(default=None, exclude_if=lambda value: value is None)
     shortcut: Shortcut | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_scrolls: int | None = Field(default=None, ge=1, le=32, exclude_if=lambda value: value is None)
+    selection_start: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    selection_end: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def parameters(self, artifact_fields=None):
-        parameters = self.model_dump(exclude={"target", "destination", "ensure", "artifact_file"}, exclude_none=True)
+        parameters = self.model_dump(
+            exclude={"target", "destination", "ensure", "artifact_file", "max_scrolls"}, exclude_none=True)
+        if self.action == 'scroll_into_view':
+            parameters.update(action='scroll', amount=1)
         if self.artifact_file:
             if not artifact_fields or self.artifact_file not in artifact_fields:
                 raise Denied('This session has no bound artifact field')
@@ -101,6 +121,18 @@ class TaskStep(_Strict):
 
     @model_validator(mode="after")
     def action_shape(self):
+        if self.action == 'scroll_into_view':
+            roles = ITEM_CONTAINERS.get(self.target.role, ())
+            if (self.target.role == 'tabitem' or self.target.container is None
+                    or self.target.container.role not in roles or not (self.target.label or self.target.automation_id)
+                    or self.direction not in {'up', 'down'} or self.max_scrolls is None or self.amount is not None):
+                raise ValueError('Scrolling to an item needs a named or identified item, its container, direction and bound')
+        elif self.max_scrolls is not None:
+            raise ValueError('A scroll count belongs to scrolling into view')
+        if self.action == 'select_item' and self.target.role not in ITEM_CONTAINERS:
+            raise ValueError('Select a supported item role')
+        if self.action == 'select_text' and self.target.role != 'edit':
+            raise ValueError('Text selection needs an explicit edit target')
         if self.artifact_file and (self.action != 'type_text' or self.mode != 'replace' or self.text is not None
                                    or self.target.role != 'edit'):
             raise ValueError('A task file can fill only an explicitly selected edit control')
@@ -127,6 +159,8 @@ class TaskExpectation(_Strict):
     toggle_state: Literal["off", "on", "indeterminate"] | None = None
     expand_state: Literal["collapsed", "expanded", "partially_expanded", "leaf"] | None = None
     present: bool | None = None
+    text_selection: list[Annotated[int, Field(ge=0, le=2048)]] | None = Field(
+        default=None, min_length=2, max_length=2, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def condition_shape(self):
@@ -137,6 +171,8 @@ class TaskExpectation(_Strict):
             raise ValueError("Absent targets cannot have state conditions")
         if any(getattr(self, name) is None for name in conditions):
             raise ValueError("State conditions cannot be null")
+        if self.text_selection is not None and self.text_selection[0] > self.text_selection[1]:
+            raise ValueError("Text selection boundaries must be ordered")
         return self
 
 
@@ -157,60 +193,176 @@ def _desired_field(control, step, parameters):
     return None if actual is None else actual == getattr(step.ensure, field)
 
 
-def _matches(capture, target):
-    # Core captures contain only visible, bounded controls. Never filter an
-    # ambiguous selector into a seemingly unique permission to write.
-    return [c for c in capture.controls if target.matches(c)]
+def _pin_control(pinned, selector, control):
+    if pinned is None:
+        return
+    # Enabled, selection, focus and value may change while an app is busy.
+    # A different item taking its place must not inherit the pending action.
+    identity = (control.id, control.container_id, control.role, control.automation_id)
+    if pinned.setdefault(selector, identity) != identity:
+        raise _TargetConflict('target_changed')
+
+
+def _required_container(capture, selector, pinned):
+    if not scope_complete(capture):
+        raise _TargetConflict('target_tree_incomplete', transient=True)
+    candidates = [c for c in capture.controls if selector.matches(c)]
+    if not candidates:
+        raise _TargetConflict('target_missing', transient=True)
+    if len(candidates) != 1:
+        raise _TargetConflict('target_ambiguous')
+    parent = candidates[0]
+    _pin_control(pinned, selector, parent)
+    if not _usable(parent):
+        raise _TargetConflict('target_unavailable', transient=not parent.sensitive)
+    return parent
+
+
+def _matches(capture, target, pinned=None):
+    # Never filter an ambiguous selector into a unique permission to write.
+    parent = _required_container(capture, target.container, pinned) if target.container else None
+    return [c for c in capture.controls if target.matches(c, parent=parent)]
 
 
 def _usable(control):
     return control.enabled and not control.sensitive
 
 
-def _scope_complete(capture):
-    private = getattr(capture, "private", None)
-    private = private if isinstance(private, dict) else {}
-    root = private.get("root_info", {})
-    return (
-        not private.get("controls_truncated")
-        and private.get("scope_complete") is not False
-        and not root.get("controls_truncated")
-    )
-
-
 class _TargetConflict(Conflict):
-    def __init__(self, reason):
+    def __init__(self, reason, *, transient=False):
         self.reason = reason
+        self.transient = transient
         super().__init__(reason)
 
 
-def _unique_target(capture, selector):
+def _unique_target(capture, selector, *, pinned=None):
     local = selector.role in {'visual_text','visual_image'} and isinstance(capture.private, dict) and capture.private.get('local_visual_reader')
-    if not local and not _scope_complete(capture):
-        raise _TargetConflict("target_tree_incomplete")
-    matches = _matches(capture, selector)
+    if not local and not scope_complete(capture):
+        raise _TargetConflict("target_tree_incomplete", transient=True)
+    matches = _matches(capture, selector, pinned)
     if not matches:
-        raise _TargetConflict("target_missing")
+        raise _TargetConflict("target_missing", transient=True)
     if len(matches) != 1:
         raise _TargetConflict("target_ambiguous")
-    if not _usable(matches[0]):
-        raise _TargetConflict("target_unavailable")
-    return matches[0]
+    target = matches[0]
+    _pin_control(pinned, selector, target)
+    if not _usable(target):
+        raise _TargetConflict("target_unavailable", transient=not target.sensitive)
+    return target
 
 
-def _observe_targets(session, step, settle_seconds):
+def unique_target_matches(capture, selector, clicked):
+    try:
+        return _unique_target(capture, selector) == clicked
+    except _TargetConflict:
+        return False
+
+
+def _window_fingerprint(capture):
+    return capture.scope, digest(capture.binding), capture.geometry, capture.dpi
+
+
+@dataclass
+class _ScrollSearch:
+    window: tuple
+    pinned: dict = field(default_factory=dict)
+    pages: set = field(default_factory=set)
+    approval_viewport: tuple | None = None
+    after_frame_id: str | None = None
+    moves: int = 0
+
+
+def _check_known_list_duplicates(capture, selector, container_id):
+    # Native lists may report names of offscreen rows. Include those known
+    # duplicates without turning hidden elements into actionable targets.
+    if selector.role != 'listitem' or not selector.label or selector.automation_id:
+        return
+    private = capture.private if isinstance(capture.private, dict) else {}
+    names = private.get('root_info', {}).get('list_contents', {}).get(container_id, {})
+    if sum(count for label, count in names.items() if label == selector.label
+           or selector.label_match == 'name' and same_display_name(label, selector.label)) > 1:
+        raise _TargetConflict('target_ambiguous')
+
+
+def _scroll_control(before, step, search, *, pending=None):
+    capture = before.capture
+    if _window_fingerprint(capture) != search.window:
+        raise _TargetConflict('target_changed')
+    container = _required_container(capture, step.target.container, search.pinned)
+    _check_known_list_duplicates(capture, step.target, container.id)
+    try:
+        target = _unique_target(capture, step.target, pinned=search.pinned)
+    except _TargetConflict as error:
+        if error.reason != 'target_missing':
+            raise
+    else:
+        if in_viewport(target, container):
+            if pending is not None:
+                raise _TargetConflict('scroll_target_changed')
+            return None
+
+    visible = [c for c in capture.controls if c.container_id == container.id and in_viewport(c, container)]
+    viewport = tuple(sorted((c.id, c.signature) for c in visible))
+    action = ComputerAction(frame_id=before.frame_id, target=container.id, **step.parameters())
+    if pending is not None:
+        if pending != action or viewport != search.approval_viewport:
+            raise _TargetConflict('scroll_target_changed')
+        return pending
+    # A redrawn row with the same name and bounds does not establish progress.
+    page = tuple(sorted((c.role, c.label, c.automation_id or '', c.bounds) for c in visible))
+    if page in search.pages:
+        raise _TargetConflict('scroll_no_progress')
+    if search.moves >= step.max_scrolls:
+        raise _TargetConflict('scroll_limit_reached')
+    if 'scroll' not in container.capabilities:
+        raise _TargetConflict('scroll_unavailable')
+    search.pages.add(page)
+    search.approval_viewport = viewport
+    return action
+
+
+@dataclass
+class _LocatedTarget:
+    selector: Target
+    window: tuple
+    pinned: dict
+
+
+def _located_pins(capture, located, target):
+    if located is None or target != located.selector:
+        return {}
+    if _window_fingerprint(capture) != located.window:
+        raise _TargetConflict('target_changed')
+    return located.pinned.copy()
+
+
+def _selection_satisfied(capture, selector, action, target):
+    if action.action == 'select_item':
+        parent = next((item for item in capture.controls if item.id == target.container_id), None)
+        if ('select_item' not in target.capabilities or type(target.selected) is not bool or parent is None
+                or not _usable(parent) or parent.role not in ITEM_CONTAINERS[target.role]
+                or not in_viewport(target, parent)):
+            raise _TargetConflict('selection_state_unavailable')
+        _check_known_list_duplicates(capture, selector, parent.id)
+        return target.selected
+    selection = action.text_selection_range(target.value)
+    if ('select_text' not in target.capabilities or target.text_selection is None or not target.focused):
+        raise _TargetConflict('selection_state_unavailable')
+    if selection is None:
+        raise _TargetConflict('selection_out_of_bounds')
+    return target.text_selection == selection
+
+
+def _settling_frames(session, settle_seconds):
+    """Wait on a single owned window. Never repeat a dispatch during a wait."""
     deadline = time.monotonic() + settle_seconds
     frame = session.observe()
     initial = frame.capture
     while True:
-        try:
-            target = _unique_target(frame.capture, step.target)
-            destination = _unique_target(frame.capture, step.destination) if step.destination is not None else None
-            return frame, target, destination
-        except _TargetConflict as error:
-            remaining = deadline - time.monotonic()
-            if error.reason not in {'target_missing', 'target_tree_incomplete'} or remaining <= 0:
-                raise
+        yield frame
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
         session.control.check()
         time.sleep(min(.2, remaining))
         frame = session.observe()
@@ -218,13 +370,73 @@ def _observe_targets(session, step, settle_seconds):
             raise _TargetConflict('target_changed')
 
 
+def _observe_targets(session, step, settle_seconds, *, located=None):
+    pinned = None
+    reason = 'target_missing'
+    for frame in _settling_frames(session, settle_seconds):
+        try:
+            if pinned is None:
+                pinned = _located_pins(frame.capture, located, step.target)
+            target = _unique_target(frame.capture, step.target, pinned=pinned)
+            destination = (_unique_target(frame.capture, step.destination, pinned=pinned)
+                           if step.destination is not None else None)
+            return frame, target, destination
+        except _TargetConflict as error:
+            if not error.transient:
+                raise
+            reason = error.reason
+    raise _TargetConflict(reason)
+
+
+def _confirm_field(session, step, before, action, settle_seconds):
+    parameters = step.parameters(getattr(session, 'artifact_fields', None))
+    pinned = {}
+    if _unique_target(before.capture, step.target, pinned=pinned).id != action.target:
+        raise _TargetConflict('target_changed')
+    for observed in _settling_frames(session, settle_seconds):
+        if (observed.capture.binding, observed.capture.scope) != (before.capture.binding, before.capture.scope):
+            raise _TargetConflict('target_changed')
+        try:
+            confirmed = _unique_target(observed.capture, step.target, pinned=pinned)
+        except _TargetConflict as error:
+            if not error.transient:
+                raise
+            continue
+        if _desired_field(confirmed, step, parameters) is True:
+            return observed.frame_id
+    raise _TargetConflict('field_value_not_confirmed')
+
+
+def _action_readback(session, frame_id):
+    after = session.current
+    if after is None or after.frame_id != frame_id:
+        raise _TargetConflict('action_readback_unavailable')
+    return after
+
+
+def _confirm_selection(session, step, before, action, frame_id):
+    after = _action_readback(session, frame_id)
+    if (before.capture.binding, before.capture.scope) != (after.capture.binding, after.capture.scope):
+        raise _TargetConflict('target_changed')
+    pinned = {}
+    previous = _unique_target(before.capture, step.target, pinned=pinned)
+    confirmed = _unique_target(after.capture, step.target, pinned=pinned)
+    if (action.action == 'select_text' and previous.value != confirmed.value
+            or not _selection_satisfied(after.capture, step.target, action, confirmed)):
+        raise _TargetConflict('selection_not_confirmed')
+    return after.frame_id
+
+
 def _condition_results(capture, expected):
     names = sorted(expected.model_fields_set - {"target"})
-    matches = _matches(capture, expected.target)
+    try:
+        matches = _matches(capture, expected.target)
+    except _TargetConflict:
+        return dict.fromkeys(names, None)
     if expected.target.role in {'visual_text','visual_image'} and isinstance(capture.private, dict) and capture.private.get('local_visual_reader'):
         # OCR supplies positive matches; it cannot establish absence or focus.
         return {name: True if name == 'present' and expected.present is True and len(matches) == 1 else None for name in names}
-    if not _scope_complete(capture) or len(matches) > 1 or matches and not _usable(matches[0]):
+    if not scope_complete(capture) or len(matches) > 1 or matches and not _usable(matches[0]):
         return dict.fromkeys(names, None)
     if not matches:
         return {name: name == "present" and expected.present is False for name in names}
@@ -235,7 +447,8 @@ def _condition_results(capture, expected):
             if name == "present"
             else None
             if getattr(control, name, None) is None
-            else getattr(control, name) == getattr(expected, name)
+            else getattr(control, name) == (tuple(expected.text_selection) if name == 'text_selection'
+                                           else getattr(expected, name))
         )
         for name in names
     }
@@ -289,7 +502,7 @@ def run_background_task(session, task: BackgroundTask | dict) -> dict:
             raise Conflict("An unfinished desktop plan requires its original continuation")
         if session.status.get("state") == "UNKNOWN":
             raise ReplayBlocked("An unknown desktop effect needs review")
-        context.update(task=task, next_step=0, pending=None)
+        context.update(task=task, next_step=0, pending=None, scroll_search=None, located=None)
         context["used"].add(task_digest)
         return _run_segment(session, context, task_digest)
     finally:
@@ -346,8 +559,12 @@ def _run_segment(session, context, task_digest, *, action_digest=None):
     index = context["next_step"]
     reason = "observation_failed"
     try:
-        for index in range(context["next_step"], len(task.steps)):
+        while context["next_step"] < len(task.steps):
+            index = context["next_step"]
             step = task.steps[index]
+            locating = step.action == 'scroll_into_view'
+            selecting = step.action in {'select_item', 'select_text'}
+            search = context['scroll_search']
             if action_digest:
                 reason = "approval_rebind_failed"
                 action = session.refresh(context["pending"])
@@ -358,30 +575,53 @@ def _run_segment(session, context, task_digest, *, action_digest=None):
                     or session.policy(action, before, prepared) != "approve"
                 ):
                     raise Conflict("The approved desktop route or policy changed")
+                if locating:
+                    _scroll_control(before, step, search, pending=action)
+                else:
+                    pinned = _located_pins(before.capture, context['located'], step.target)
+                    target = _unique_target(before.capture, step.target, pinned=pinned)
+                    if target.id != action.target:
+                        raise _TargetConflict("target_changed")
+                    if step.destination is not None and _unique_target(before.capture, step.destination).id != action.destination:
+                        raise _TargetConflict("destination_changed")
+                    if selecting and _selection_satisfied(before.capture, step.target, action, target):
+                        raise _TargetConflict('target_changed')
+            elif locating:
+                reason = 'observation_failed'
+                if search is None:
+                    before = session.observe()
+                    search = context['scroll_search'] = _ScrollSearch(_window_fingerprint(before.capture))
+                else:
+                    before = _action_readback(session, search.after_frame_id)
+                action = _scroll_control(before, step, search)
+                if action is None:
+                    result['history'].append({'step':index, 'before_frame_id':before.frame_id,
+                        'after_frame_id':before.frame_id, 'verification':'target_in_view', 'state':'OBSERVED'})
+                    context.update(next_step=index + 1, scroll_search=None,
+                                   located=_LocatedTarget(step.target, search.window, search.pinned))
+                    continue
             else:
                 reason = "observation_failed"
-                before, target, destination = _observe_targets(session, step, task.settle_seconds)
+                before, target, destination = _observe_targets(session, step, task.settle_seconds,
+                                                               located=context['located'])
                 params = step.parameters(getattr(session, 'artifact_fields', None))
-                if step.ensure is not None:
-                    satisfied = _desired_field(target, step, params)
-                    if satisfied is None:
-                        raise _TargetConflict('field_state_unavailable')
-                    if satisfied:
-                        result['history'].append({'step':index, 'before_frame_id':before.frame_id,
-                            'after_frame_id':before.frame_id, 'verification':'field_already_satisfied', 'state':'OBSERVED'})
-                        context['next_step'] = index + 1
-                        continue
                 action = ComputerAction(
                     frame_id=before.frame_id,
                     target=target.id,
                     destination=destination.id if destination is not None else None,
                     **params,
                 )
-            if action_digest:
-                if _unique_target(before.capture, step.target).id != action.target:
-                    raise _TargetConflict("target_changed")
-                if step.destination is not None and _unique_target(before.capture, step.destination).id != action.destination:
-                    raise _TargetConflict("destination_changed")
+                if step.ensure is not None or selecting:
+                    satisfied = (_selection_satisfied(before.capture, step.target, action, target) if selecting
+                                 else _desired_field(target, step, params))
+                    if satisfied is None:
+                        raise _TargetConflict('field_state_unavailable')
+                    if satisfied:
+                        verification = 'selection_already_satisfied' if selecting else 'field_already_satisfied'
+                        result['history'].append({'step':index, 'before_frame_id':before.frame_id,
+                            'after_frame_id':before.frame_id, 'verification':verification, 'state':'OBSERVED'})
+                        context.update(next_step=index + 1, located=None)
+                        continue
             reason = "action_execution_failed"
             record = (session.act(action, expected_approval_digest=action_digest) if action_digest
                       else session.act(action))
@@ -407,24 +647,28 @@ def _run_segment(session, context, task_digest, *, action_digest=None):
                 session.status["state"] = "UNKNOWN"
                 raise Conflict("Desktop effect was not confirmed")
             result["verified_actions"] += 1
-            if step.ensure is not None:
-                observed = session.observe()
-                confirmed = _unique_target(observed.capture, step.target)
-                if _desired_field(confirmed, step, step.parameters(getattr(session, 'artifact_fields', None))) is not True:
-                    raise _TargetConflict('field_value_not_confirmed')
-                result['history'][-1]['field_readback_frame_id'] = observed.frame_id
-            context["next_step"] = index + 1
+            if locating:
+                search.moves += 1
+                search.after_frame_id = record.get('after_frame_id')
+                continue
+            if selecting:
+                result['history'][-1]['selection_readback_frame_id'] = _confirm_selection(
+                    session, step, before, action, record.get('after_frame_id'))
+            elif step.ensure is not None:
+                result['history'][-1]['field_readback_frame_id'] = _confirm_field(
+                    session, step, before, action, task.settle_seconds)
+            context.update(next_step=index + 1, located=None)
         index = len(task.steps)
         reason = "final_observation_failed"
-        final = session.observe()
-        reason = "final_verification_failed"
-        result["checks"] = _checks(final, task.expect)
-        deadline = time.monotonic() + task.settle_seconds
-        while task.settle_seconds and not all(item['passed'] for item in result['checks']) and time.monotonic() < deadline:
-            session.control.check()
-            time.sleep(min(.2, max(0,deadline-time.monotonic())))
-            final = session.observe()
+        for final in _settling_frames(session, task.settle_seconds):
+            reason = "final_verification_failed"
+            located = context['located']
+            if located and any(expected.target == located.selector for expected in task.expect):
+                pins = _located_pins(final.capture, located, located.selector)
+                _unique_target(final.capture, located.selector, pinned=pins)
             result['checks'] = _checks(final, task.expect)
+            if all(item['passed'] for item in result['checks']):
+                break
         result["failures"] = [
             {"check": check["index"], "step": index, "reason": "final_condition_failed"}
             for check in result["checks"]
@@ -464,7 +708,8 @@ def _run_segment(session, context, task_digest, *, action_digest=None):
         result.update(
             state=state, failures=[{"reason": reason, "step": index, "error_type": type(error).__name__}]
         )
-        if before_dispatch and state == 'CONFLICT':
+        search = context.get('scroll_search')
+        if before_dispatch and state == 'CONFLICT' and (search is None or search.moves == 0):
             result['failures'][0]['dispatch'] = 'not_started'
     if result["state"] != "NEEDS_APPROVAL":
         session.status.pop("approval_digest", None)

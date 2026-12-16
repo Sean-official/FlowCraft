@@ -1,0 +1,79 @@
+.workflow-boundary {
+  --accent: var(--primary);
+  width: 100%;
+  height: 100%;
+}
+.workflow-boundary[data-boundary=end] { --accent: var(--purpose-data); }
+.workflow-boundary > button {
+  width: 100%;
+  height: 100%;
+  background: color-mix(in srgb,var(--accent) 6%,var(--surface));
+  color: var(--accent);
+  border: 1.5px solid color-mix(in srgb,var(--accent) 52%,var(--border));
+  border-radius: 36px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.workflow-boundary span { display: grid; gap: 1px; }
+.workflow-boundary strong { font-size: 15px; }
+.workflow-boundary small { color: var(--text); font-size: 12px; }
+.workflow-boundary > button:is(:hover,:focus-visible,[aria-pressed=true]),
+.workflow-boundary[data-accepting=true] > button {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent);
+}
+.workflow-boundary[data-accepting=true] > button { border-style: dashed; }
+.workflow-boundary .react-flow__handle { opacity: 0; }
+.purpose-graph .delivery-source > .purpose-card {
+  outline: 2px solid var(--purpose-data);
+  outline-offset: 2px;
+}
+.purpose-graph[data-boundary-selection=end] :is(.purpose-order-edge,.purpose-data-edge,.purpose-boundary-edge) { opacity: .35; }
+.purpose-graph .purpose-delivery-edge, .purpose-graph .purpose-boundary-edge { pointer-events: none; }
+.wire-pattern text {
+  font: 700 13px/1 Consolas, monospace;
+  paint-order: stroke;
+  stroke: var(--canvas);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.wire-pattern[data-wire=order] { color: var(--muted) !important; }
+.purpose-graph:not([data-density=detail]) .wire-pattern text { font-size: 15px; }
+.purpose-graph[data-density=overview] .workflow-boundary strong { font-size: 18px; }
+.purpose-graph[data-density=overview] .workflow-boundary small { font-size: 14px; }
+
+.wire-motion { display: none; }
+.purpose-graph[data-flowing]:not([data-boundary-selection=end]) .react-flow__edge:not(.wire-active) { opacity: .52; }
+.purpose-graph[data-boundary-selection=end] .react-flow__edge.wire-active { opacity: 1; }
+.wire-active .react-flow__edge-path { stroke-width: 2.4; }
+.wire-active .wire-pattern[data-wire=order] { color: var(--primary) !important; }
+@keyframes workflow-wire-travel {
+  0% { offset-distance: 0%; opacity: 0; }
+  6%, 94% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (offset-path: path("M0 0L1 1")) {
+    .wire-active .wire-pattern { display: none; }
+    .wire-active .react-flow__edge-path { opacity: .55; }
+    .wire-motion { display: inline; }
+    .wire-motion[data-wire-motion=order] { color: var(--primary) !important; }
+    .wire-motion text {
+      font: 700 14px/1 Consolas, monospace;
+      paint-order: stroke;
+      stroke: var(--canvas);
+      stroke-width: 3px;
+      stroke-linejoin: round;
+    }
+    .wire-glyph {
+      offset-anchor: 0 0;
+      offset-rotate: auto;
+      animation: workflow-wire-travel linear infinite;
+    }
+  }
+}

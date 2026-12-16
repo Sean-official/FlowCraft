@@ -31,12 +31,12 @@
   border-left: 2px solid var(--border);
 }
 .execution-plan li:is([data-state=PENDING],[data-state=QUEUED],[data-state=BLOCKED],[data-state=CANCELLED]) {
-  --step-color: #475467; --step-bg: #eef1f5;
+  --step-color: var(--muted); --step-bg: var(--panel);
 }
-.execution-plan li:is([data-state=SUCCEEDED],[data-state=REUSED]) { --step-color: #067647; --step-bg: #dcfae6; }
+.execution-plan li:is([data-state=SUCCEEDED],[data-state=REUSED]) { --step-color: var(--success); --step-bg: var(--success-bg); }
 .execution-plan li[data-state=RUNNING] { --step-color: var(--primary); --step-bg: var(--primary-soft); }
 .execution-plan li:is([data-state=PAUSED],[data-state=WAITING_APPROVAL],[data-state=INTERRUPTED]) {
-  --step-color: #934509; --step-bg: #fef0c7;
+  --step-color: var(--warning); --step-bg: var(--warning-bg);
 }
 .execution-plan li:is([data-state=NEEDS_REVIEW],[data-state=UNKNOWN],[data-state=MODEL_UNCONFIRMED]) {
   --step-color: var(--review); --step-bg: var(--review-bg);
@@ -71,7 +71,7 @@
 .execution-plan footer { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .goal-check { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:8px; margin-top:7px; }
 .goal-check span:first-child, .goal-check strong { font-size:12px; color:var(--muted); }
-.goal-check[data-state=VERIFIED] strong { color:#067647; }
+.goal-check[data-state=VERIFIED] strong { color:var(--success); }
 .goal-check:is([data-state=MISSING],[data-state=UNAVAILABLE]) strong { color:var(--danger); }
 .authorization-version code { overflow-wrap: anywhere; }
 .authorization-version summary { cursor: pointer; }
@@ -84,7 +84,7 @@
 .goal-authorization .studio-layer-body { scroll-padding-block:8px 76px; }
 .plan-brief, .authorization-heading {
   padding:14px 16px; border:1px solid var(--border); border-radius:13px;
-  background:linear-gradient(115deg,#effaf7,var(--panel)); overflow-wrap:anywhere;
+  background:linear-gradient(115deg,color-mix(in srgb,var(--primary-soft) 55%,var(--surface)),var(--panel)); overflow-wrap:anywhere;
 }
 .plan-brief h3 { color:var(--primary-hover); }
 .goal-authorization .execution-plan .plan-marker { background:var(--primary-soft); color:var(--primary-hover); }

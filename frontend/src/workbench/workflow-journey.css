@@ -56,7 +56,7 @@
 .start-paths button > svg:last-child { color: var(--subtle); width: 17px; }
 .start-paths button:is(:hover:enabled,:focus-visible) {
   background: white;
-  border-color: color-mix(in srgb,var(--path-color) 50%,white);
+  border-color: color-mix(in srgb,var(--path-color) 50%,var(--surface));
   box-shadow: var(--shadow-md);
 }
 .start-paths button:hover:enabled > svg:last-child { color: var(--path-color); }
@@ -79,14 +79,14 @@
 .run-progress[data-status=SUCCEEDED] { --state-color: var(--success); }
 .run-progress:is([data-status=NEEDS_REVIEW],[data-status=UNKNOWN],[data-status=MODEL_UNCONFIRMED]) { --state-color: var(--review); }
 .journey-strip:is([data-status=NEEDS_REVIEW],[data-status=UNKNOWN]) .button[aria-controls="workbench-panel-run"] {
-  background: var(--review-bg); border-color: #d7c7f2; color: var(--review);
+  background: var(--review-bg); border-color: color-mix(in srgb,var(--review) 35%,var(--surface)); color: var(--review);
 }
 .run-progress:is([data-status=PAUSING],[data-status=PAUSED],[data-status=WAITING_APPROVAL]) { --state-color: var(--warning); }
 .run-progress:is([data-status=FAILED],[data-status=MODEL_FAILED],[data-status=REJECTED]) { --state-color: var(--danger); }
 .run-progress:is([data-status=INTERRUPTED],[data-status=CANCELLED]) { --state-color: var(--muted); }
 .journey-strip .journey-state {
   display: inline-flex; align-items: center; gap: 7px;
-  color: var(--state-color); background: color-mix(in srgb,var(--state-color) 9%,white);
+  color: var(--state-color); background: color-mix(in srgb,var(--state-color) 9%,var(--surface));
   padding: 4px 10px; border-radius: 16px;
 }
 .journey-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }

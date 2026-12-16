@@ -42,8 +42,8 @@ test('先描述任务、修改初稿再采用，采用和预览都不执行任�
   await action(page,'采用建议').click();
   await expectSaved(page);
   await expect(action(page,'校验')).toHaveCount(0);
-  await expect(action(page,'设置交付')).toHaveCount(1);
-  await action(page,'设置交付').click();
+  await expect(action(page,'设置交付')).toHaveCount(0);
+  await action(page,'结束').click();
   await expect(page.getByRole('heading',{name:/交付结果/})).toBeVisible();
   await action(page,'查看计划').click();
   const summary=page.getByRole('region',{name:'运行前核对'});
@@ -80,6 +80,9 @@ test('未配置模型时可以直接选择文件，打开工作流后能找到�
   await expect(picker).toBeHidden();
   await expectSaved(page);
   await tree(page).getByRole('button',{name:filename,exact:true}).click();
+  const publisher=page.getByTestId('task-private_publish_key');
+  await expect(publisher.getByRole('button',{name:'已设为交付物 · 本周明细'})).toBeVisible();
+  await expect(page.getByTestId('task-private_input_key').getByRole('button',{name:/已设为交付物/})).toHaveCount(0);
   await action(page,'查看计划').click();
   const overview=page.getByRole('region',{name:'运行前核对'});
   await expect(overview).toContainText(target);
@@ -90,6 +93,13 @@ test('未配置模型时可以直接选择文件，打开工作流后能找到�
   await expect(strip).toContainText('2/2 步',{timeout:15000});
   await expect(strip.locator('progress')).toHaveAttribute('value','2');
   await expect(strip.locator('progress')).toHaveAttribute('max','2');
+  await expect(publisher.getByLabel('已设为交付物 · 本周明细')).toBeVisible();
+  await expect(publisher.getByLabel('节点要点')).toContainText('已保存本周明细.csv');
+  await action(page,'结束').click();
+  const end=page.getByRole('region',{name:'结束 · 交付清单'});
+  await expect(end.getByRole('button',{name:/下载文件/})).toHaveCount(1);
+  await expect(action(page,'结束')).toContainText('已保存 1 项');
+  await expect(end.getByText('管理历史文件')).toHaveCount(0);
   await action(page,'流程详情').click();
   await strip.getByRole('button',{name:'查看结果'}).click();
   const results=page.getByRole('region',{name:'本次结果'});

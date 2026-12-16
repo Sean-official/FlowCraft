@@ -1,12 +1,12 @@
 import {Check, CircleAlert, LoaderCircle, Pause, X} from 'lucide-react';
 import {purposeInputs} from '../../workflows/purpose/operationCatalog';
-import {describeTableFilter,readTableFilters,readTableSorts,readTableLimit,sortDirections,tableGrouping} from '../../workflows/purpose/tableRowRules';
+import {nodeFacts} from '../../workflows/purpose/nodeFacts';
 import {EXTRACTION_LABEL, purposeNodeDetail, purposeNodeTitle} from '../../workflows/purpose/nodeLabels';
 import type {
   PurposeGraphNode, PurposeOperation, PurposeTrace, PurposeWorkflowSpec,
 } from '../../workflows/purpose/types';
 import {
-  formatJsonPath, parseJsonSelection, parseTableProjection,
+  formatJsonPath, parseJsonSelection,
 } from '../../workflows/purpose/extractionRules';
 import {displayNodeStatus} from '../failures';
 import {resolveExecutionStep, purposeSourceLabel, formatRecordGroupName, runToolLabel, runWriteTarget, isManagedArtifactPath} from '../runLabels';
@@ -53,19 +53,7 @@ function stepMaterials(workflow:PurposeWorkflowSpec,owner:PurposeGraphNode|undef
 function extractionParameters(operation:PurposeOperation|undefined) {
   if(!operation||operation.kind!==undefined)return undefined;
   if(operation.tool==='data.transform'){
-    const rules=parseTableProjection(operation.inputs.rules);
-    if(!rules)return '此步骤使用高级处理规则，可在节点配置中核对。';
-    const filters=readTableFilters(rules);
-    const sorts=readTableSorts(rules);
-    const limit=readTableLimit(rules);
-    return [
-      filters?.length&&`筛选 · ${filters.map(item=>describeTableFilter(item.draft)).join('，且 ')}`,
-      tableGrouping(rules),
-      sorts?.length&&`排序 · ${sorts.map(({draft})=>draft.column+' '+sortDirections[draft.direction]).join('、')}`,
-      limit&&`最多 ${limit} 行`,
-      rules.fields?.length&&`保留字段 · ${rules.fields.join('、')}`,
-      (filters===null||sorts===null||limit===null)&&'包含高级处理规则，请在节点配置中核对。',
-    ].filter(Boolean).join('。');
+    return nodeFacts(operation).map(item=>item.label+' · '+(item.detail||item.value)).join('。');
   }
   if(operation.tool==='json.select'){
     const selection=parseJsonSelection(operation.inputs.selection);

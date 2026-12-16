@@ -1,17 +1,55 @@
-.desktop-environment-dialog { width: min(34rem, calc(100vw - 2rem)); }
+.studio-layer-dialog.desktop-environment-dialog { width: min(620px, calc(100vw - 24px)); }
 .desktop-environment-dialog h2 { display: flex; align-items: center; gap: .45rem; }
-.desktop-environment-form { display: grid; gap: .85rem; }
+.desktop-environment-form { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; font-size: 14px; }
+.desktop-environment-form small { font-size: 13px; }
+.desktop-environment-intro strong { color: var(--warning); }
+.desktop-environment-form > details { border-top: 1px solid var(--border); padding-top: 12px; }
+.desktop-environment-form > details > summary { font-weight: 600; cursor: pointer; }
+.desktop-environment-form > p { margin: 0; }
 .desktop-environment-intro { margin: 0; color: var(--muted); line-height: 1.55; }
 .desktop-environment-form fieldset .desktop-environment-intro { margin-bottom: .65rem; }
+.desktop-app-select { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.desktop-app-select label,
 .desktop-environment-form > label:not(.authorization-option) { display: grid; gap: .3rem; }
-.desktop-environment-form :is(input:not([type=checkbox]), select) { width: 100%; min-width: 0; }
-.desktop-environment-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .65rem; }
-.desktop-environment-form legend { padding-inline: .25rem; }
+.desktop-environment-form :is(input:not([type=checkbox]), select) {
+  width: 100%; min-width: 0; min-height: 36px; color: var(--text); background: var(--surface);
+  font: inherit; border: 1px solid var(--border); border-radius: 8px; padding: 5px 9px;
+}
+.desktop-environment-form :is(input,select):focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.desktop-environment-form fieldset { min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+.desktop-environment-source > div { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 7px; }
+.desktop-environment-source > div > :not(label,.workflow-deliverable-actions) { grid-column: 1/-1; }
+.desktop-environment-source > div > .workflow-deliverable-actions { grid-row: 1; grid-column: 2; }
+.desktop-environment-source > div > label { display: grid; gap: 4px; min-width: 0; }
+.desktop-environment-form legend { padding-inline: .3rem; font-weight: 650; }
 .desktop-environment-source { display: flex; align-items: flex-start; gap: .4rem; margin-bottom: .55rem; }
 .desktop-environment-source > :first-child { flex: 1; min-width: 0; }
-.desktop-environment-list { padding: 0; list-style: none; }
-.desktop-environment-list li { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .55rem; padding-block: .45rem; }
-.desktop-environment-list small { display: block; overflow-wrap: anywhere; }
-.desktop-revoke-confirmation { display: grid; gap: .5rem; flex-basis: 100%; }
-.desktop-revoke-confirmation p { margin: 0; }
+.desktop-check, .desktop-saved-heading + .desktop-check-result {
+  background: var(--panel); padding: 12px; border: 1px solid var(--border); border-radius: 12px;
+}
+.desktop-check { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 10px; }
+.desktop-check-result { display: grid; gap: 5px; min-width: 0; }
+.desktop-check-result strong { color: var(--warning); }
+.desktop-check-result[data-ready=true] strong { color: var(--success); }
+.desktop-environment-form .desktop-check-result .missing-computer-model { color: var(--warning); }
+.desktop-check-result small { color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.desktop-recheck { justify-self: start; }
+.desktop-environment-list,
+.desktop-saved-files { padding: 0; list-style: none; margin: .5rem 0 0; }
+.desktop-environment-list > li { display: grid; gap: .5rem; border-top: 1px solid var(--border); padding-block: .65rem; }
+.desktop-environment-list :is(p, .desktop-saved-files) { margin: 0; }
+.desktop-environment-list small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.desktop-saved-heading,
+.desktop-saved-actions,
+.desktop-saved-files li { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .45rem; }
+.desktop-saved-heading > div, .desktop-saved-files li > div { min-width: 0; overflow-wrap: anywhere; }
+.desktop-saved-files { display: grid; gap: .35rem; }
+.desktop-saved-files li { border: 1px solid var(--border); border-radius: .4rem; padding: .45rem .5rem; }
+.desktop-saved-files strong { font-size: .86em; }
+.desktop-revoke-confirmation { display: grid; gap: .5rem; }
 .desktop-revoke-confirmation > div { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+@media (max-width: 460px) {
+  .desktop-app-select, .desktop-check, .desktop-environment-source > div { grid-template-columns: minmax(0, 1fr); }
+  .desktop-environment-source > div > .workflow-deliverable-actions { grid-row: auto; grid-column: 1; }
+}

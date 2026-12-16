@@ -39,9 +39,12 @@ export default function ExplorerResizeHandle(){
     }}
     onDoubleClick={()=>resize()}
     onKeyDown={event=>{
-      if(event.key==='ArrowLeft'||event.key==='ArrowRight')resize(width+(event.key==='ArrowRight'?16:-16));
-      else if(event.key==='Home')resize(minimum);
-      else if(event.key==='End')resize(limit);
+      if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
+        // A breakpoint can change the panel width before ResizeObserver runs.
+        const current=event.currentTarget.parentElement!.offsetWidth;
+        resize(current+(event.key==='ArrowRight'?16:-16));
+      }else if(event.key==='Home')resize(minimum);
+      else if(event.key==='End')resize(maximum());
       else if(event.key==='Enter')resize();
       else return;
       event.preventDefault();

@@ -1,5 +1,5 @@
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {basename,join} from 'node:path';
 import {expect,test} from '@playwright/test';
 import {action,expectSaved,showTab,title,tree} from '../tests/fileStudio';
 
@@ -74,8 +74,7 @@ test('项目树按层级导航，只有工作流能在画布中打开',async({pa
 
 test('在选中目录新建、取消、重命名和重新打开 .workflow',async({page,request})=>{
   const {workspace}=await (await request.get('/api/bootstrap')).json();
-  const folder='项目计划';
-  await mkdir(join(workspace,folder));
+  const folder=basename(await mkdtemp(join(workspace,'项目计划-')));
   await page.goto('/');
   const entry=(name:string)=>tree(page).getByRole('button',{name,exact:true});
   await entry(folder).click();

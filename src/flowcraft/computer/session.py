@@ -227,7 +227,9 @@ class ComputerSession:
         if isinstance(capture.private, dict) and capture.private.get('uia_readback'):
             metadata['uia_readback'] = capture.private['uia_readback']
         write_new(path.with_suffix('.json'),metadata)
-        self.current=observation;self.observations[frame_id]=observation
+        # Superseded frames remain on disk for audit. Only the current one can
+        # be refreshed; retaining their PNGs and UIA objects exhausts long waits.
+        self.current=observation;self.observations={frame_id:observation}
         incomplete = (metadata.get('uia_readback') or {}).get('status') == 'incomplete'
         self.event('observed',{'frame_id':frame_id,'scope':capture.scope,'controls':len(capture.controls),
                                **({'controls_incomplete': True} if incomplete else {})})
@@ -393,21 +395,26 @@ class ComputerSession:
         if action.action=='wait_for':
             if expected_approval_digest is not None:
                 raise Conflict('Approved input cannot become a condition wait')
-            from flowcraft.computer.control_query import match_controls, satisfies
+            from flowcraft.computer.control_query import match_controls, satisfies, scope_complete
             self.control.action('cu-wait:'+str(uuid.uuid4()))
             deadline = time.monotonic() + 4
             current = o
             while True:
                 self._check()
                 matches = match_controls(current.capture.controls, action.text)
-                if len(matches) == 1 and satisfies(matches[0], action.condition):
+                complete = scope_complete(current.capture)
+                if complete and len(matches) == 1 and satisfies(matches[0], action.condition):
                     outcome = 'condition_met'
                     break
                 if time.monotonic() >= deadline:
-                    outcome = 'condition_ambiguous' if len(matches) > 1 else 'condition_timeout'
+                    outcome = ('condition_incomplete' if not complete else
+                               'condition_ambiguous' if len(matches) > 1 else 'condition_timeout')
                     break
-                time.sleep(.25)
+                time.sleep(min(.25, max(0, deadline-time.monotonic())))
                 current = self.observe()
+                if (current.capture.binding != o.capture.binding or current.capture.scope != o.capture.scope):
+                    self.current = None
+                    raise Conflict('Window changed while waiting for a control')
             result = {'state':'VERIFIED' if outcome=='condition_met' else 'OBSERVED', 'backend':'host_wait',
                       'verification':outcome, 'matches':len(matches), 'action':action.redacted(),
                       'before_frame_id':o.frame_id, 'after_frame_id':current.frame_id}

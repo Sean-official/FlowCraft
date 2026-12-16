@@ -63,7 +63,9 @@ from flowcraft.workflows.canvas_layout import CanvasLayout, checked_layout
 from flowcraft.workflows.legacy.v3_editor import EditorSpec
 from flowcraft.records import json_digest
 from flowcraft.workflows.web_collection import BrowserCollection, collection_authorization
-from flowcraft.workspace.desktop_environments import DesktopEnvironmentRequest, ProjectDesktopEnvironments
+from flowcraft.workspace.desktop_environments import (
+    CheckApplication, CheckEnvironment, DesktopEnvironmentRequest, ProjectDesktopEnvironments,
+)
 from flowcraft.workflows.legacy.goal_executor import validate_goal_authorization
 from flowcraft.workflows.legacy.browser_operations import public_browser
 from flowcraft.workspace.listing import list_workspace
@@ -465,6 +467,11 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
     def registered_environments(request: Request):
         require_environment_session(request)
         return environment_snapshot()
+
+    @app.post('/api/desktop/environments/check')
+    def check_environment(body: CheckApplication | CheckEnvironment, request: Request):
+        require_environment_session(request)
+        return desktop_environments.check(body)
 
     @app.post('/api/desktop/environments', status_code=201)
     def register_environment(body: DesktopEnvironmentRequest, request: Request):

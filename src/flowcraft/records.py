@@ -41,4 +41,4 @@ def durable_json(path,value):
     temporary=path.with_suffix('.tmp')
     with temporary.open('w',encoding='utf-8') as stream:
         json.dump(value,stream,ensure_ascii=False);stream.flush();os.fsync(stream.fileno())
-    temporary.replace(path)
+    replace_record_file(temporary, path)

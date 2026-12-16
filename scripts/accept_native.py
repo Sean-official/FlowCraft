@@ -8,6 +8,7 @@ import time
 import uuid
 
 from flowcraft.computer.input_observation import InputIsolationMonitor
+from flowcraft.computer.private_desktop import native_runtime_available
 from flowcraft.computer.records import read_record
 from flowcraft.computer.task_service import BASE, run_file
 from flowcraft.records import durable_json
@@ -102,9 +103,17 @@ def diagnose(seconds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--diagnose", action="store_true", help="Compare idle, observe, replace and full input.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diagnose", action="store_true", help="Compare idle, observe, replace and full input.")
+    mode.add_argument("--check", action="store_true", help="Check Windows driver imports without launching any window.")
     parser.add_argument("--seconds", type=int, choices=range(1, 121), metavar="N", default=12)
     args = parser.parse_args()
+    ready = native_runtime_available()
+    if args.check or not ready:
+        print(json.dumps({"runtime_available": ready, "started": False,
+                          "message": "本机后台组件可加载，尚未验证实际窗口。" if ready else
+                          "请在 Windows 上运行 scripts/bootstrap.ps1 安装后台组件，再重新检查。"}, ensure_ascii=False))
+        return 0 if ready else 2
     BASE.mkdir(parents=True, exist_ok=True)
     summary = diagnose(args.seconds) if args.diagnose else run_case(2)
     print(json.dumps(summary, ensure_ascii=False))

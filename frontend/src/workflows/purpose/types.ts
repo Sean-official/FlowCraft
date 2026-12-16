@@ -4,9 +4,10 @@ import type {OutputRef, WorkflowDeliverable, WorkflowEdge} from '../types';
 import type {ToolName} from '../tools';
 
 export type PurposeCapability = {id:string;name?:string;output_kind:ContentKind;format:string;terminal_only:boolean;
+  choiceLabel?:string;
   input_format?:string;visual?:boolean;local_visual?:boolean;screenshot_only?:boolean;working_copy?:boolean;
   video_content_check?:boolean;video_reference_ms?:number};
-export type ChooseDesktopApplication = (onSelected?: (capability: PurposeCapability, source?: WorkspaceFileInput) => void) => void;
+export type ChooseDesktopApplication = (onSelected?: (capability: PurposeCapability, source?: WorkspaceFileInput, replaceFile?:boolean) => void) => void;
 export type PurposePortOptions = {historical?: boolean; capabilities?: readonly PurposeCapability[];chooseApplication?:ChooseDesktopApplication};
 export type PurposeTrace = {steps:Record<string,{node:string;step?:string}>;purposes:Record<string,{steps:string[];outputs:Record<string,OutputRef>;evidence:Record<string,OutputRef>}>};
 

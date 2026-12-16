@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from flowcraft.computer.task import Target, TaskExpectation, expectation_result
+from flowcraft.computer.task import Target, TaskExpectation, expectation_result, unique_target_matches
 from flowcraft.computer.protocol import VerificationEvidence
 
 
@@ -12,8 +12,7 @@ class ClickTransition:
     expect: TaskExpectation
 
     def __call__(self, before, clicked, after):
-        matches = [c for c in before.controls if self.target.matches(c)]
-        if len(matches) != 1 or matches[0] != clicked:
+        if not unique_target_matches(before, self.target, clicked):
             return False
         if (
             expectation_result(before, self.expect) is False

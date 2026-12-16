@@ -14,7 +14,7 @@ from flowcraft.computer.session import ComputerSession
 from flowcraft.computer.thread_dispatch import ThreadBoundBackend
 from flowcraft.computer.native_driver import GenericNativeBackend, NativeContext, OwnedWindowTransition
 from flowcraft.records import json_digest as digest
-from flowcraft.computer.private_desktop import DesktopAPI, validate_desktop_name
+from flowcraft.computer.private_desktop import DesktopAPI, validate_desktop_name, window_thread_matches_desktop
 
 
 def _private_thread(api, desktop):
@@ -53,7 +53,7 @@ def _owned_menu(parent, root, api, *, pixels_only=False):
         if (not win32gui.IsWindowVisible(hwnd) or win32gui.GetWindow(hwnd, 4) != parent
                 or not win32gui.IsWindowEnabled(hwnd)
                 or tuple(win32process.GetWindowThreadProcessId(hwnd)) != (thread, pid)
-                or api.thread_name(thread) != root.desktop or pid != root.pid
+                or pid != root.pid or not window_thread_matches_desktop(api, hwnd, thread, pid, root.desktop)
                 or not win32gui.GetWindowLong(hwnd, -16) & 0x80000000):  # WS_POPUP
             continue
         name = win32gui.GetClassName(hwnd)
@@ -98,7 +98,7 @@ def active_owned_binding(
                 active = popup
                 break
             thread, pid = win32process.GetWindowThreadProcessId(current)
-            if pid != root.pid or api.thread_name(thread) != root.desktop:
+            if pid != root.pid or not window_thread_matches_desktop(api, current, thread, pid, root.desktop):
                 raise Denied("Active popup is outside the owned process or Desktop")
             current = win32gui.GetWindow(current, 4)
             if not current:
@@ -117,7 +117,7 @@ def active_owned_binding(
             if not win32gui.IsWindowVisible(hwnd) or win32gui.GetWindow(hwnd, 4) != active:
                 continue
             thread, pid = win32process.GetWindowThreadProcessId(hwnd)
-            if pid == root.pid and api.thread_name(thread) == root.desktop:
+            if pid == root.pid and window_thread_matches_desktop(api, hwnd, thread, pid, root.desktop):
                 children.append(hwnd)
         if len(children) != 1:
             raise OwnedWindowTransition("No unique owned modal window is available")
@@ -131,6 +131,19 @@ def active_owned_binding(
         else:
             raise OwnedWindowTransition('Owned submenu chain exceeds its bound')
     return root if active == root.hwnd else replace(root, hwnd=active)
+
+
+def settled_owned_binding(select, check, *, timeout=1.5):
+    """An owner may become disabled a moment before its dialog is visible."""
+    deadline = time.monotonic() + timeout
+    while True:
+        check()
+        try:
+            return select()
+        except OwnedWindowTransition:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.05)
 
 
 @dataclass(frozen=True)
@@ -266,7 +279,9 @@ def open_background_session(
     if not isinstance(host.resource_key, str) or not host.resource_key.strip():
         raise ValueError("A stable physical resource key is required")
     backend = ThreadBoundBackend(GenericNativeBackend(lambda: host.context(check)))
-    backend.check()
+    # The initial context includes several identity checks. A dialog may open
+    # between any of them, so repeat only this read-only initial observation.
+    settled_owned_binding(backend.check, check or host.check_owner, timeout=4)
     return ComputerSession(
         backend,
         directory,

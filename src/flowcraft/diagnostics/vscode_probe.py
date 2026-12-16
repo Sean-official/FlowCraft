@@ -1,6 +1,6 @@
 """Closed VS Code background-CU experiments on fresh private profiles/desktops.
 
-Only an existing synthetic .txt file is edited. No terminal, extension command,
+All document operations use synthetic .txt files. No terminal, extension command,
 debug execution, personal profile, global input or production tool is exposed.
 """
 from __future__ import annotations
@@ -21,14 +21,18 @@ from flowcraft.computer.window_messages import BackgroundWindow, NativeWindow, W
 from flowcraft.records import durable_json
 from flowcraft.execution.process_environment import helper_environment
 from flowcraft.computer.input_observation import InputIsolationMonitor
+from flowcraft.diagnostics.acceptance import assess
 from flowcraft.execution.control import executor_lock
 from flowcraft.paths import PROJECT_ROOT
 from flowcraft.computer.private_desktop import DesktopAPI,enable_physical_dpi,validate_desktop_name
 
 BASE=PROJECT_ROOT/'.runtime/vscode-cu'
 MODULE='flowcraft.diagnostics.vscode_probe'
-METHODS=('inventory','native-char','native-post','uia','cdp')
+METHODS=('inventory','native-menu','native-char','native-edit','native-post','uia','cdp')
 EXPECTED='flowcraft vscode 12 中文🙂'
+EDIT_ORIGINAL='preserve this header\nstatus: X!\npreserve this footer\n'
+EDIT_AFTER_DELETE='preserve this header\nstatus: !\npreserve this footer\n'
+EDIT_EXPECTED='preserve this header\nstatus: 中文🙂!\npreserve this footer\n'
 DIRECTORIES={'--user-data-dir':'user-data','--extensions-dir':'extensions','--shared-data-dir':'shared-data',
              '--agent-plugins-dir':'agent-plugins','--agents-user-data-dir':'agents-data',
              '--agents-extensions-dir':'agents-extensions'}
@@ -62,11 +66,16 @@ def private_environment(directory):
     return env
 
 
+def synthetic_document(directory):
+    return directory/'workspace'/('FlowCraft-VSCode-'+directory.name+'.txt')
+
+
 def prepare(directory,method,software):
     directory=owned_directory(directory);directory.mkdir(parents=True,exist_ok=False)
     for name in DIRECTORIES.values():(directory/name).mkdir()
     (directory/'workspace').mkdir();(directory/'user-data/User').mkdir()
-    document=directory/'workspace'/('FlowCraft-VSCode-'+directory.name+'.txt');document.write_bytes(b'')
+    document=synthetic_document(directory)
+    document.write_bytes(EDIT_ORIGINAL.encode('utf-8') if method in {'native-edit','native-menu'} else b'')
     settings={'window.title':'FlowCraft VSCode '+directory.name+' ${activeEditorShort}',
               'window.restoreWindows':'none','workbench.startupEditor':'none','workbench.tips.enabled':False,
               'files.autoSave':'off','files.eol':'\n','files.insertFinalNewline':False,
@@ -249,6 +258,30 @@ def close_owned(directory):
     return not win32gui.IsWindow(identity['hwnd'])
 
 
+def checked_synthetic_document(directory,requested_path):
+    document=synthetic_document(directory)
+    if Path(requested_path)!=document or document.resolve(strict=True)!=document:
+        raise Conflict('Seeded VS Code document is outside the owned workspace')
+    return document
+
+
+def edit_existing_document(target,hwnd,editor_text,result):
+    keys=['ArrowDown','End','ArrowLeft','ArrowLeft','Delete']
+    frame=target.observe()
+    target._target(frame,hwnd)
+
+    def delete_marker():
+        for key in keys:
+            target.native.key(hwnd,key,'send')
+
+    target._act(frame['frame_id'],str(uuid.uuid4()),'navigation',
+                {'method':'send','hwnd':hwnd,'keys':keys},delete_marker,
+                lambda:editor_text()==EDIT_AFTER_DELETE.rstrip('\n'))
+    target.type_text(target.observe()['frame_id'],hwnd,'中文🙂',method='wm_char',
+                     verify=lambda:editor_text()==EDIT_EXPECTED.rstrip('\n'))
+    result['in_document_edit_verified']=True
+
+
 def native_actions(directory,request,identity,check,result):
     binding=WindowBinding(**identity)
     target=BackgroundWindow(binding,directory/'actions',check=check,native=CodeWindow(binding,directory,check=check))
@@ -264,18 +297,47 @@ def native_actions(directory,request,identity,check,result):
     initial_text=a11y.text(element)
     result['initial_editor_text']=initial_text[:200]
     if request['method']=='inventory':result['inventory_passed']=True;return
-    if initial_text:raise Conflict('Synthetic VS Code document was not empty')
+    menu_only=request['method']=='native-menu'
+    seeded=request['method'] in {'native-edit','native-menu'}
+    document=checked_synthetic_document(directory,request['document']) if seeded else Path(request['document'])
+    original=EDIT_ORIGINAL.encode('utf-8') if seeded else b''
+    expected=(EDIT_EXPECTED if seeded else EXPECTED).encode('utf-8')
+    if seeded:
+        if document.read_bytes()!=original:raise Conflict('Seeded VS Code document has unexpected bytes')
+        result['seeded_sha256']=hashlib.sha256(original).hexdigest()
+    elif initial_text:raise Conflict('Synthetic VS Code document was not empty')
+    if menu_only:
+        open_and_close_file_menu(target,a11y,result)
+        items=a11y.items();_,info=a11y.editor()
     rectangle=info['rect']
     if rectangle==[0,0,0,0]:
         surfaces=[i for _,i in items if i['class'].startswith('monaco-editor ') and i['rect'][2]>i['rect'][0]]
         if len(surfaces)!=1:raise Conflict('VS Code editor geometry is ambiguous')
         rectangle=surfaces[0]['rect'];rectangle=[rectangle[0]+100,rectangle[1],rectangle[2],rectangle[3]]
-    left,top,right,bottom=rectangle;x,y,_,_=initial['geometry']
-    frame=target.observe();px,py=(left+min(24,max(1,(right-left)//2))-x,top+min(12,max(1,(bottom-top)//2))-y)
-    def focused():return bool(a11y.editor()[0].CurrentHasKeyboardFocus)
+    left,top,right,bottom=rectangle
+    frame=target.observe();x,y,_,_=frame['geometry']
+    px,py=(left+min(24,max(1,(right-left)//2))-x,top+min(12,max(1,(bottom-top)//2))-y)
+    def editor_text():return a11y.text(a11y.editor()[0]).replace('\r\n','\n')
+    def focused():
+        return bool(a11y.editor()[0].CurrentHasKeyboardFocus) and (
+            not seeded or editor_text()==EDIT_ORIGINAL.rstrip('\n'))
     target.click(frame['frame_id'],int(px),int(py),verify=focused)
+    if menu_only:
+        if document.read_bytes()!=original:raise Conflict('VS Code menu interaction changed the document')
+        result.update(menu_passed=True,editor_focus_restored=True,final_frame=target.observe())
+        return
     def observe():return target.observe()['frame_id']
     hwnd,_=target.native.hit(int(px),int(py))
+    if seeded:
+        result['initial_editor_text']=editor_text()
+        edit_existing_document(target,hwnd,editor_text,result)
+    else:
+        edit_empty_document(target,hwnd,observe,a11y,element,request,result)
+    result['input_passed']=True;result['final_frame']=target.observe()
+    save_native_document(target,a11y,document,original,expected,result)
+
+
+def edit_empty_document(target,hwnd,observe,a11y,element,request,result):
     if request['method']=='uia':
         def value_write():
             element.GetCurrentPattern(a11y.module.UIA_ValuePatternId).QueryInterface(a11y.module.IUIAutomationValuePattern).SetValue('flowcraft vscode 123')
@@ -293,17 +355,39 @@ def native_actions(directory,request,identity,check,result):
         target.native.key(hwnd,'End','send');target.native.text(hwnd,' 中文🙂','wm_char')
     target._act(observe(),str(uuid.uuid4()),'text',{'method':'End+wm_char','characters':4},
                 end_unicode,lambda:a11y.text(element)==EXPECTED)
-    result['input_passed']=True;result['final_frame']=target.observe()
-    document=Path(request['document'])
-    if document.read_bytes()!=b'':raise Conflict('VS Code saved without the explicit save action')
+
+
+def file_menu(a11y):
     files=[i for e,i in a11y.items() if i['name']=='File' and i['role'] in {50000,50011}]
     if len(files)!=1:raise Conflict('Owned VS Code File menu is unavailable or ambiguous')
-    def saves():return [i for e,i in a11y.items() if i['name'] in {'Save','Save File','Save Ctrl+S'} and i['role'] in {50000,50011}]
-    def click_item(info,verify):
-        frame=target.observe();left,top,right,bottom=info['rect'];x,y,_,_=frame['geometry']
-        target.click(frame['frame_id'],int((left+right)/2-x),int((top+bottom)/2-y),verify=verify)
-    click_item(files[0],lambda:len(saves())==1)
-    save=saves()[0];click_item(save,lambda:document.read_bytes()==EXPECTED.encode('utf-8'))
+    return files[0]
+
+
+def save_menu_items(a11y):
+    return [i for e,i in a11y.items()
+            if i['name'] in {'Save','Save File','Save Ctrl+S'} and i['role'] in {50000,50011}]
+
+
+def click_menu_item(target,info,verify):
+    frame=target.observe();left,top,right,bottom=info['rect'];x,y,_,_=frame['geometry']
+    if right<=left or bottom<=top:raise Conflict('Owned VS Code menu item is not visible')
+    target.click(frame['frame_id'],int((left+right)/2-x),int((top+bottom)/2-y),verify=verify)
+
+
+def open_and_close_file_menu(target,a11y,result):
+    if save_menu_items(a11y):raise Conflict('VS Code File menu was already open')
+    click_menu_item(target,file_menu(a11y),lambda:len(save_menu_items(a11y))==1)
+    result['menu_opened_frame']=target.observe()
+    result['menu_opened_verified']=True
+    click_menu_item(target,file_menu(a11y),lambda:not save_menu_items(a11y))
+    result['menu_closed_frame']=target.observe()
+    result['menu_closed_verified']=True
+
+
+def save_native_document(target,a11y,document,original,expected,result):
+    if document.read_bytes()!=original:raise Conflict('VS Code saved without the explicit save action')
+    click_menu_item(target,file_menu(a11y),lambda:len(save_menu_items(a11y))==1)
+    click_menu_item(target,save_menu_items(a11y)[0],lambda:document.read_bytes()==expected)
     result.update(save_passed=True,save_via='WM mouse File/Save (UIA coordinates)',
                   saved_sha256=hashlib.sha256(document.read_bytes()).hexdigest(),saved_frame=target.observe())
 
@@ -467,6 +551,24 @@ def run(method='inventory',*,software=False):
         if debug:result['owned_debug_process_released']=retained(debug) is False
         result['protected_process_count']=len(protected)
         result['protected_processes_retained']=all(retained(p) is True for p in protected)
+        child = result.get('worker', {})
+        effect = (child.get('inventory_passed') if method == 'inventory' else
+                  child.get('input_passed') is True and child.get('save_passed') is True)
+        if method in {'native-edit','native-menu'}:
+            verified = (child.get('menu_passed') is True if method=='native-menu' else
+                        effect and child.get('in_document_edit_verified') is True)
+            expected = EDIT_ORIGINAL if method=='native-menu' else EDIT_EXPECTED
+            result['exact_file_bytes_verified']=False
+            if verified:
+                try:
+                    result['exact_file_bytes_verified']=(checked_synthetic_document(directory,document).read_bytes()
+                                                         == expected.encode('utf-8'))
+                except (Conflict,OSError):pass
+            effect=result['exact_file_bytes_verified']
+        cleanup = (result['code_processes_released'] and child.get('target_closed') is True
+                   and not child.get('family_audit_error') and result.get('owned_debug_process_released', True))
+        result.update(assess(result, effect=effect, cleanup=cleanup))
+        result['passed'] &= result['protected_processes_retained']
         durable_json(directory/'report.json',result)
     return result
 
@@ -479,10 +581,14 @@ def main(argv=None):
     if args.worker:worker(args.worker);return 0
     with executor_lock(PROJECT_ROOT/'.runtime/workflows'):result=run(args.method,software=args.software_rendering)
     print(json.dumps({'report':str(Path(result['directory'])/'report.json'),'result':result.get('worker',{}).get('error_type','completed'),
-                      'input_passed':result.get('worker',{}).get('input_passed',False),'save_passed':result.get('worker',{}).get('save_passed',False),
-                      'desktop_released':result['desktop_released']},ensure_ascii=False))
-    passed=result.get('worker',{}).get('inventory_passed' if args.method=='inventory' else 'save_passed',False)
-    return 0 if passed and result['desktop_released'] and result['code_processes_released'] else 1
+                      **({'menu_passed':result.get('worker',{}).get('menu_passed',False),
+                          'document_unchanged':result.get('exact_file_bytes_verified',False)}
+                         if args.method=='native-menu' else
+                         {key:result.get('worker',{}).get(key,False) for key in ('input_passed','save_passed')}),
+                      'desktop_released':result['desktop_released'],
+                      **{key:result[key] for key in ('task_verified','cleanup_confirmed','isolation_observed',
+                                                     'protected_processes_retained','passed')}},ensure_ascii=False))
+    return 0 if result['passed'] else 1
 
 
 if __name__=='__main__':raise SystemExit(main())

@@ -18,7 +18,7 @@ from flowcraft.computer.records import read_record
 from flowcraft.diagnostics.winforms_fixture import assert_private_desktop, checked_directory
 from flowcraft.computer.window_messages import NativeWindow, WindowBinding
 from flowcraft.records import durable_json
-from flowcraft.computer.session import safe
+from flowcraft.computer.session import safe, write_new
 from flowcraft.paths import PROJECT_ROOT
 
 
@@ -55,8 +55,38 @@ def fixture_policy(ready):
     return policy
 
 
+def close_picker_fixture(binding, directory):
+    """Dismiss only a proven owned dialog and then the generated fixture itself."""
+    import win32gui
+    from flowcraft.computer.hosts.session_host import active_owned_binding, settled_owned_binding
+    from flowcraft.computer.private_desktop import DesktopAPI
+
+    root = NativeWindow(binding)
+    api = DesktopAPI()
+    root.check()
+    if not win32gui.IsWindowEnabled(binding.hwnd):
+        modal = settled_owned_binding(lambda: active_owned_binding(binding, api), root.check, timeout=4)
+        if (modal.hwnd == binding.hwnd or win32gui.GetClassName(modal.hwnd) != '#32770'
+                or win32gui.GetWindow(modal.hwnd, 4) != binding.hwnd):
+            raise Conflict('Cannot prove the synthetic file dialog owner')
+        write_new(directory / 'picker-close-intent.json', {'hwnd':modal.hwnd, 'pid':binding.pid})
+        NativeWindow(modal).check()
+        if active_owned_binding(binding, api) != modal:
+            raise Conflict('The file dialog changed before close')
+        win32gui.PostMessage(modal.hwnd, 0x0010, 0, 0)
+        until = time.monotonic() + 4
+        while not win32gui.IsWindowEnabled(binding.hwnd) and time.monotonic() < until:
+            time.sleep(.04)
+    root.check()
+    if not win32gui.IsWindowEnabled(binding.hwnd):
+        raise Conflict('The fixture is still blocked by a dialog')
+    write_new(directory / 'fixture-close-intent.json', {'hwnd':binding.hwnd, 'pid':binding.pid})
+    root.check()
+    win32gui.PostMessage(binding.hwnd, 0x0010, 0, 0)
+
+
 @contextmanager
-def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
+def open_fixture_host(run_directory: Path, desktop: str, check: Callable, *, file_dialog=None):
     """Yield an OwnedBackgroundWindow; close normally and audit actual PIDs.
 
     fixture-evidence.json preregisters case_id before launch. After context exit,
@@ -75,6 +105,11 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
     fixture = PROJECT_ROOT / ".runtime/background-cu" / case_id / "fixture"
     fixture.mkdir(parents=True)
     fixture = checked_directory(fixture)
+    if file_dialog not in (None, 'open', 'save'):
+        raise ValueError('Unsupported test dialog')
+    if file_dialog == 'open':
+        with (fixture / 'sample.txt').open('xb') as stream:
+            stream.write(b'FlowCraft picker sample')
     evidence_path = run_directory / "fixture-evidence.json"
     if evidence_path.exists():
         raise Conflict("Fixture evidence cannot be reused")
@@ -97,9 +132,15 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
 
     def identity(process):
         args = process.cmdline()
+        # Windows may temporarily use the dialog's initial directory as CWD
+        # even with OFN_NOCHANGEDIR. Neither location is supplied by a model.
+        allowed_cwd = {PROJECT_ROOT.resolve()}
+        if file_dialog:
+            allowed_cwd.add(fixture)
         if (
             Path(process.exe()).resolve() not in interpreters
-            or Path(process.cwd()).resolve() != PROJECT_ROOT.resolve()
+            or Path(process.cwd()).resolve() not in allowed_cwd
+            or file_dialog and args[-2:] != ["--file-dialog", file_dialog]
             or "-m" not in args
             or args[args.index("-m") + 1 : args.index("-m") + 2] != [MODULE]
             or "--directory" not in args
@@ -167,7 +208,10 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
                     bind_ready()
             if target_process is not None and target_process.poll() is None:
                 owner_check()
-                win32gui.PostMessage(binding.hwnd, 0x0010, 0, 0)
+                if file_dialog:
+                    close_picker_fixture(binding, run_directory)
+                else:
+                    win32gui.PostMessage(binding.hwnd, 0x0010, 0, 0)
             until = time.monotonic() + 12
             for key, process in (("target_released", target_process), ("launcher_released", launcher)):
                 evidence[key] = bool(process and process.wait(max(0, until-time.monotonic())))
@@ -188,7 +232,8 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
 
     try:
         launcher = Process(
-            [sys.executable, "-X", "utf8", "-m", MODULE, "--directory", fixture, "--desktop", desktop],
+            [sys.executable, "-X", "utf8", "-m", MODULE, "--directory", fixture, "--desktop", desktop,
+             *(['--file-dialog', file_dialog] if file_dialog else [])],
             desktop,
         )
         evidence.update(launcher_pid=launcher.pid, launcher_created=launcher.created)
@@ -209,6 +254,7 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable):
             resource_key=hashlib.sha256(str(fixture).encode("utf-8")).hexdigest(),
             check_owner=owner_check,
             policy=fixture_policy(ready),
+            resources={'test_directory': fixture} if file_dialog else {},
             close=close,
         )
     finally:

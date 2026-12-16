@@ -52,7 +52,10 @@ function CleanupPreview({preview,busy,label,onCancel,onConfirm}:{
   </section>;
 }
 
-export default function WorkflowDeliveryPanel({workflowId,run,active,history=[],workspace}:{workflowId?:string;run:Run|null;active:boolean;history?:RunSummary[];workspace?:string}){
+export default function WorkflowDeliveryPanel({workflowId,run,active,history=[],workspace,onCurrent,currentOnly}:{
+  workflowId?:string;run:Run|null;active:boolean;history?:RunSummary[];workspace?:string;
+  onCurrent?:(snapshot:DeliverySnapshot|null)=>void;currentOnly?:boolean;
+}){
   const [catalog,setCatalog]=useState<WorkflowDeliveries|null>(null);
   const [current,setCurrent]=useState<DeliverySnapshot|null>(null);
   const [selection,setSelection]=useState<{runId?:string;deliveryId:string}>();
@@ -88,6 +91,9 @@ export default function WorkflowDeliveryPanel({workflowId,run,active,history=[],
   if(latest)records.set(latest.run_id,latest);
   const currentRun=current?.run_id===runId?current:null;
   const currentSnapshot=hasDeclarations&&runId?(currentRun??records.get(runId)??null):null;
+  useEffect(()=>{
+    if(active&&runId)onCurrent?.(currentSnapshot);
+  },[active,runId,currentSnapshot,onCurrent]);
   const defaultSnapshot=runId?currentSnapshot:latest??records.values().next().value??null;
   if(defaultSnapshot)records.delete(defaultSnapshot.run_id);
   const snapshot=records.get(selected)??defaultSnapshot;
@@ -167,7 +173,7 @@ export default function WorkflowDeliveryPanel({workflowId,run,active,history=[],
         </details>
       </>:!error&&<p className="delivery-version-status" role="status">{hasDeclarations?'正在读取交付成果…':'这次运行没有设置要交付的成果。'}</p>}
     </>}
-    <details className="intermediate-files"><summary>管理历史文件</summary>
+    {!currentOnly&&<details className="intermediate-files"><summary>管理历史文件</summary>
       <div className="delivery-actions">
         <button type="button" className="button secondary" disabled={busy||!!cleanup} onClick={()=>void mutate(
           ()=>api<CleanupDelivery>('deliveries/cleanup'),setCleanup)}><Trash2 size={14}/>查看可清理的文件</button>
@@ -177,7 +183,7 @@ export default function WorkflowDeliveryPanel({workflowId,run,active,history=[],
           setCleanup(null);setNotice(`已清理 ${result.files} 个文件，释放 ${resultFileSize(result.bytes)}。`);refreshFeed();
         })}/>}
       {notice&&<small role="status">{notice}</small>}
-    </details>
+    </details>}
     {error&&<div className="delivery-actions"><small className="goal-name-error" role="alert">{error}</small>
       <button type="button" className="button secondary" disabled={busy} onClick={refreshFeed}>重新读取交付记录</button>
     </div>}

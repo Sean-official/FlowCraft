@@ -104,6 +104,29 @@ test('keeps a failed save visible even when an older delivery has files',async({
   await expect(delivery.getByText(itemName,{exact:true})).toBeVisible();
   await expect(delivery.getByRole('button',{name:'重新保存交付成果'})).toBeVisible();
   await expect(delivery.getByRole('button',{name:/下载文件/})).toHaveCount(0);
+  const end=page.getByRole('button',{name:'结束',exact:true});
+  await expect(end).toContainText('交付保存失败');
+  await end.click();
+  const panel=page.getByRole('region',{name:'结束 · 交付清单'});
+  await expect(panel.getByRole('button',{name:'重新保存交付成果'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:/下载文件/})).toHaveCount(0);
+  await expect(panel).not.toContainText('更新后的发货清单');
+  await expect(panel.getByRole('button',{name:'编辑交付清单'})).toHaveCount(0);
+  await page.route(`**/api/deliveries/runs/${runId}/retry`,route=>route.fulfill({json:available}));
+  await page.route(`**/api/deliveries/runs/${runId}`,route=>route.fulfill({json:available}));
+  await panel.getByRole('button',{name:'重新保存交付成果'}).click();
+  await expect(end).toContainText('已保存 1 项');
+  await expect(panel.getByRole('button',{name:/下载文件/})).toHaveCount(1);
+});
+
+test('其他目录的同名文件不能证明计划中的文件已保存',async({page})=>{
+  const run=report();
+  run.outputs[stepId]={...file,path:'另一份资料/'+fileName};
+  await mockResults(page,run,available);
+  await page.goto(`/?run=${runId}`);
+  const facts=page.getByTestId('task-'+stepId).getByLabel('节点要点');
+  await expect(facts).toContainText(fileName);
+  await expect(facts).not.toContainText('已保存');
 });
 
 test('shows an honest empty state when a completed run has no available outputs',async({page})=>{
@@ -122,6 +145,9 @@ test('leads with verified web collection counts and keeps navigation evidence co
   await page.goto(`/?run=${runId}`);
 
   const collection=page.getByRole('region',{name:/的采集结果$/});
+  const fact=page.getByTestId('task-'+stepId).getByLabel('节点要点');
+  await expect(fact).toContainText('2 条记录 · 1 处未公开');
+  expect(await fact.innerText()).not.toContain(entryUrl);
   await expect(collection.getByRole('status')).toContainText('已核实 2 条记录 · 已到列表末尾 · 1 处信息未公开');
   await expect(collection.getByText(entryUrl,{exact:true})).toBeHidden();
   await collection.getByText('预览前 1 条记录',{exact:true}).press('Enter');

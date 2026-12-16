@@ -27,6 +27,7 @@ from flowcraft.records import json_digest as digest
 from flowcraft.execution.control import BudgetExceeded
 from flowcraft.computer.artifact_task import VisualArtifactTask
 from flowcraft.workspace.paths import workspace_file_path, workspace_path_parts
+from flowcraft.workflows.definition import WorkspaceFileInput
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class BackgroundArtifactTask:
     registration_sha256: str | None = None
     verify_observation: Literal['video_content'] | None = None
     video_frame_check: VideoFrameCheck | None = None
+    reviewed_sources: tuple[WorkspaceFileInput, ...] = ()
 
     @property
     def observation_grant(self):
@@ -177,10 +179,21 @@ def run_computer_artifact_node(tools, node, arguments, target, task: BackgroundA
             or (target is not None and (source == target or not target.parent.is_dir()
                                        or target.suffix.lower() != task.output_suffix))):
         raise Denied('Artifact paths do not match the admitted conversion')
+    reviewed_source = None
+    if task.reviewed_sources:
+        relative = source.relative_to(tools.policy.root).as_posix()
+        reviewed_source = next((item for item in task.reviewed_sources if item.path == relative), None)
+        if reviewed_source is None:
+            raise tagged(Denied('This workspace path was not reviewed for the selected application'),
+                         'APPLICATION_SOURCE_CHANGED', node_id=node, field='source')
+        source = workspace_file_path(tools.policy, workspace_path_parts(reviewed_source.path))
     raw = read_artifact(source, limit)
     source_sha = hashlib.sha256(raw).hexdigest()
     if source_sha != arguments['expected_sha256']:
         raise Conflict('Artifact changed after its upstream verification')
+    if reviewed_source is not None and source_sha != reviewed_source.sha256:
+        raise tagged(Conflict('The application input changed after review'),
+                     'APPLICATION_SOURCE_CHANGED', node_id=node, field='source')
     _provider_name(task.provider)
     visual = isinstance(task.task, VisualArtifactTask)
     if visual and (task.admit_visual_input is None or task.admit_visual_input(raw) is not True):

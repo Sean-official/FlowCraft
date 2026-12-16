@@ -58,7 +58,8 @@ export function buildGraphEdges(graph: PurposeGraph, baseline: PurposeGraph | un
     return {id: `data:${bindingKey(binding)}`, type: 'purposeGraphEdge', source: source.node, target: target.node,
       sourceHandle: outputHandleId(source.output), targetHandle: inputHandleId(target.input), className: 'purpose-data-edge',
       ariaLabel: `${diff ? `${CHANGE_LABELS[diff]} ` : ''}数据 ${endpoint(source.node,source.output,true)} 到 ${endpoint(target.node,target.input)}${problem ? ` · ${problem}` : ''}`,
-      markerEnd: {type: MarkerType.ArrowClosed, color: stroke}, style: {stroke, strokeWidth: 2, opacity: diff === 'removed' ? .5 : 1},
+      markerEnd: {type: MarkerType.ArrowClosed, color: stroke},
+      style: {stroke: stroke===DATA_EDGE_COLOR?'var(--purpose-data)':'var(--danger)', strokeWidth: 2, opacity: diff === 'removed' ? .5 : 1},
       data: {type: 'data', binding, explicit: true, diff, problem}, deletable: diff !== 'removed'};
   };
   const orderEdge = (edge: WorkflowEdge & {explicit: boolean}, diff?: PreviewChange): CanvasEdge => {
@@ -66,7 +67,7 @@ export function buildGraphEdges(graph: PurposeGraph, baseline: PurposeGraph | un
     return {id: `order:${orderEdgeKey(edge)}`, type: 'purposeGraphEdge', source, target,
       sourceHandle: orderOutput, targetHandle: orderInput, className: 'purpose-order-edge',
       ariaLabel: `${diff ? `${CHANGE_LABELS[diff]} ` : ''}${explicit ? '手工顺序' : '数据依赖顺序'} ${endpoint(source)} 到 ${endpoint(target)}`,
-      markerEnd: {type: MarkerType.ArrowClosed, color: ORDER_EDGE_COLOR}, style: {stroke: ORDER_EDGE_COLOR, strokeDasharray: '5 4', strokeWidth: 1.6, opacity: diff === 'removed' ? .4 : 1},
+      markerEnd: {type: MarkerType.ArrowClosed, color: ORDER_EDGE_COLOR}, style: {stroke: 'var(--purpose-order)', strokeDasharray: '5 4', strokeWidth: 1.6, opacity: diff === 'removed' ? .4 : 1},
       data: {type: 'order', explicit, diff}, deletable: explicit && diff !== 'removed'};
   };
 

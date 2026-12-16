@@ -191,9 +191,7 @@ def _owned_identity(identity,api,*,check_window=True):
             raise Conflict('Office window identity changed')
 
 
-def _close_application(app,identity,request,document=None,*,release_reference=None,receipt=None):
-    import psutil
-    api=DesktopAPI();_owned_identity(identity,api)
+def _close_document(app,identity,request,document):
     collection=app.Workbooks if identity['kind']=='excel' else app.Documents
     # A new user document appearing in this application must never be closed.
     allowed={str(request['source']),str(request['output']),identity.get('document_name','')}
@@ -211,7 +209,15 @@ def _close_application(app,identity,request,document=None,*,release_reference=No
         if name not in allowed and str(candidate.Name)!=identity.get('document_name'):
             raise Conflict('Office document identity changed')
         candidate.Close(False) if identity['kind']=='excel' else candidate.Close(0)
-    owned.clear();document=None;collection=None;gc.collect()
+    return closed_document
+
+
+def _close_application(app,identity,request,*,take_document=None,release_reference=None,receipt=None):
+    api=DesktopAPI();_owned_identity(identity,api)
+    # Close in a separate scope so no document or collection proxies survive
+    # into Quit, including the last candidate examined by the recovery scan.
+    closed_document=_close_document(app,identity,request,take_document() if take_document else None)
+    gc.collect()
     remaining=int(app.Workbooks.Count) if identity['kind']=='excel' else int(app.Documents.Count)
     if remaining:raise Conflict('Other documents appeared; Office instance was not quit')
     # Closing the last Word document may destroy its HWND. The same verified
@@ -237,13 +243,19 @@ def _complete_normal_close(receipt,identity):
         and receipt.get('remaining_documents')==0 and receipt.get('quit_returned') is True)
 
 
-def _normal_close(directory,app,identity,request,document=None,*,release_reference=None):
-    path=directory/'office-normal-close.json'
-    prior=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+def _normal_close_recorded(directory,identity):
+    try:receipt=json.loads((directory/'office-normal-close.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:return False
+    return _complete_normal_close(receipt,identity)
+
+
+def _normal_close(directory,app,identity,request,*,take_document=None,release_reference=None):
+    if _normal_close_recorded(directory,identity):return True
     receipt={'identity':dict(identity),'document_closed':False,'quit_returned':False}
-    try:return _close_application(app,identity,request,document,release_reference=release_reference,receipt=receipt)
+    try:return _close_application(app,identity,request,take_document=take_document,
+                                  release_reference=release_reference,receipt=receipt)
     finally:
-        if not _complete_normal_close(prior,identity):atomic_json(path,receipt)
+        atomic_json(directory/'office-normal-close.json',receipt)
 
 
 def cleanup_cache(directory):
@@ -261,9 +273,15 @@ def cleanup_cache(directory):
     def stage(phase,**details):
         attempt.update(phase=phase,**details)
     try:
+        if _normal_close_recorded(directory,identity):
+            # Close/Quit is already recorded. Check the process separately
+            # without reconnecting to COM or requiring the dismissed HWND.
+            stage('normal_close_recorded',close_quit_returned=True)
+            attempt['application_already_exited']=_office_gone(directory,request)
+            return attempt['application_already_exited']
         try:_owned_identity(identity,api)
         except psutil.NoSuchProcess:attempt.update(application_already_exited=True,phase='already_exited');return True
-        from flowcraft.applications.office.com_marshal import restore_application,release_application
+        from flowcraft.applications.office.com_marshal import restore_application
         stage('unmarshal_saved_application')
         app=restore_application(directory,identity,request)
         collection=app.Workbooks if identity['kind']=='excel' else app.Documents
@@ -457,6 +475,10 @@ def _worker(directory, worker_key):
         atomic_json(directory/'office-owned.json',identity)
         check()
         return doc
+    def take_document():
+        nonlocal doc
+        document,doc=doc,None
+        return document
     try:
         _prevalidate(request['tool'],request['source']);check()
         if request['output'].exists():raise ReplayBlocked('Office output already exists')
@@ -538,11 +560,14 @@ def _worker(directory, worker_key):
         if origin is not None:
             result['error_site'] = {'module': Path(origin.filename).stem, 'function': origin.name, 'line': origin.lineno}
     finally:
+        # The main operations may fail before clearing the worksheet or table.
+        data=summary=table=None
         if identity and app is not None:
             try:
                 from flowcraft.applications.office.com_marshal import MANIFEST,release_application
                 release=(lambda:release_application(directory,identity,request)) if (directory/MANIFEST).exists() else None
-                result['cleanup']=_normal_close(directory,app,identity,request,doc,release_reference=release)
+                result['cleanup']=_normal_close(directory,app,identity,request,take_document=take_document,
+                                                release_reference=release)
             except Exception as error:result['cleanup_error']=type(error).__name__
         doc=app=None;gc.collect()
         atomic_json(directory/'office-result.json',result)

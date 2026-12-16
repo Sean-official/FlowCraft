@@ -173,15 +173,16 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
         }}>
           <option value="">选择已授权应用</option>
           {node.capability && !capabilities?.some(item => item.id === node.capability) && <option value={node.capability}>此应用当前不可用</option>}
-          {capabilities?.map((item,index) => <option key={item.id} value={item.id}>{item.name||`应用 ${index+1}`} · {item.format.toUpperCase()}</option>)}
+          {capabilities?.map((item,index) => <option key={item.id} value={item.id}>
+            {item.choiceLabel || (item.name||`应用 ${index+1}`)+ ' · '+item.format.toUpperCase()}</option>)}
         </select>
       </label>
       <ValidationFieldMessage id={problemId} message={capabilityProblem} />
       {!readOnly&&chooseApplication&&<button type="button" className="button secondary" onClick={()=>{
         const bound=graph.bindings.some(item=>item.target.node===node.id&&item.target.input==='source')||
           subflow?.input_map.some(item=>item.node===node.id&&item.input==='source');
-        chooseApplication((capability,source)=>onChange({...node,capability:capability.id,
-          inputs:!bound&&!node.inputs.source&&source?{...node.inputs,source}:node.inputs,
+        chooseApplication((capability,source,replaceFile)=>onChange({...node,capability:capability.id,
+          inputs:!bound&&(replaceFile||!node.inputs.source)&&source?{...node.inputs,source}:node.inputs,
           output:{kind:capability.output_kind,format:capability.format}}));
       }}>选择应用</button>}
       <label className="parameter">操作任务

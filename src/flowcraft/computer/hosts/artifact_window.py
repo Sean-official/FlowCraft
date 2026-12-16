@@ -25,11 +25,12 @@ def _caption_names(title, path):
     # A full caption component may be a basename, full path, or path into a container.
     name = path.name.casefold()
     full = str(path).replace('/', '\\').casefold()
-    for component in re.split(r'\s+[-–—|:]\s+|[\[\]()"«»]', title):
-        value = component.strip(' *\t').replace('/', '\\').casefold()
-        if value in (name, full) or value.startswith((name + '\\', full + '\\')):
-            return True
-    return False
+    # Match the whole expected filename before interpreting title separators.
+    # Parentheses, brackets and a spaced dash may all belong to the filename.
+    value = title.replace('/', '\\').casefold()
+    separator = r'\s+[-–—|:]\s+|[\[\]()"«»]'
+    expected = rf'(?:{re.escape(full)}|{re.escape(name)})'
+    return re.search(rf'(?:^|{separator})[ *\t]*{expected}(?:\\|[ *\t]*(?:$|{separator}))', value) is not None
 
 
 def _line_text(text):

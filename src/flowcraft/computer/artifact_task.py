@@ -158,7 +158,8 @@ def _review_screenshot(session, directory, handoff, observation, check):
     return allowed
 
 
-class _WorkingCopyVerifier:
+class _SavedResultVerifier:
+    """A file appearing during editing is not evidence that all edits are done."""
     def __init__(self, session, host):
         self.session = session
         self.verify_output = host.wait_for_artifact or host.artifact_ready
@@ -185,26 +186,32 @@ def run_visual_artifact(session, host, directory: Path, handoff, task: VisualArt
         selected = ModelSettings.load(PROJECT_ROOT, role='computer')
         gateway = OpenAIGateway(replace(selected, model=task.model, reasoning_effort=task.reasoning_effort))
     goal = task.goal
-    output = None
+    source = output = None
     verifier = host.artifact_ready
     if handoff.get('application') is not None:
         from flowcraft.computer.artifact_handoff import exchange_paths
         from flowcraft.computer.hosts.artifact_application import application_paths
-        _, output = application_paths(directory, exchange_paths(directory, handoff), handoff.get('application_output_name'))
-        if handoff['application'].get('working_copy') is True:
-            verifier = _WorkingCopyVerifier(session, host)
+        source, output = application_paths(directory, exchange_paths(directory, handoff), handoff.get('application_output_name'))
+        working_copy = handoff['application'].get('working_copy') is True
+        explicit_finish = handoff['application'].get('require_explicit_finish') is True
+        if working_copy or explicit_finish:
+            verifier = _SavedResultVerifier(session, host)
+        if working_copy:
             goal += ('\nThe application has opened an independent writable copy of the source document. '
                      'Edit this open working copy and save it normally in the application. '
                      'Choose finish when all requested edits are complete and saved.')
-            output = None
+            source = output = None
         else:
             goal += (f'\nThe application opens staged input{handoff["input_suffix"]}. '
                      f'Save the result as output{handoff["output_suffix"]} in the same directory as the staged input.')
+            if explicit_finish:
+                goal += (' Choose finish only after completing all requested edits and saving the final result.'
+                         ' An intermediate Save As alone does not complete the task.')
     review = None
     if getattr(host, 'screenshot_access', None) is not None:
         def review(observation):
             return _review_screenshot(session, directory, handoff, observation, check)
-    decider = ComputerDecider(gateway, synthetic=True, staged_output=output, review_screenshot=review)
+    decider = ComputerDecider(gateway, synthetic=True, staged_input=source, staged_output=output, review_screenshot=review)
     result = run_computer_agent(session, decider, goal, verifier, max_steps=task.max_steps)
     while result['state'] == 'NEEDS_APPROVAL':
         action_digest = result['approval_digest']

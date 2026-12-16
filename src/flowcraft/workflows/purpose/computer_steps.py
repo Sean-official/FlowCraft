@@ -23,7 +23,7 @@ from flowcraft.artifacts.formats import verify_format as _check_format
 from flowcraft.artifacts.formats import ContentKind, OUTPUT_FORMATS
 from flowcraft.models.schema import FrozenModel
 from flowcraft.records import json_digest
-from flowcraft.workflows.definition import WorkflowInvalid
+from flowcraft.workflows.definition import WorkflowInvalid, WorkspaceFileInput
 from flowcraft.workflows.nodes.computer_artifact import BackgroundArtifactTask, PreferredArtifactTask
 from flowcraft.computer.artifact_task import VisualArtifactTask
 
@@ -113,6 +113,7 @@ class VisualComputerCapability:
     max_steps: int = 8
     reasoning_effort: Literal['low', 'medium', 'high'] = 'high'
     registration_sha256: str | None = None
+    reviewed_sources: tuple[WorkspaceFileInput, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,7 @@ def bind_computer_tasks(
             registration_sha256=visual.registration_sha256 if visual is not None else None,
             verify_observation=step.verify_observation,
             video_frame_check=capability.video_frame_check if step.verify_observation else None,
+            reviewed_sources=visual.reviewed_sources if visual is not None else (),
         )
     return tasks
 
@@ -224,7 +226,7 @@ def _admit_authored_task(task):
     return bool(task.strip()) and not any(ord(char) < 32 and char not in '\t\n\r' for char in task)
 
 
-def _load_visual(entry):
+def _load_visual(entry, reviewed_sources):
     registration = entry.visual
     model = registration.model
     if model is None:
@@ -240,16 +242,20 @@ def _load_visual(entry):
     identity = entry.model_dump(mode='json')
     identity['visual'] = registration.model_dump(mode='json')
     identity['visual']['synthetic_input_sha256'] = sorted(allowed)
+    if reviewed_sources:
+        identity['reviewed_sources'] = sorted((source.path, source.sha256) for source in reviewed_sources)
+        identity['require_explicit_finish'] = True
 
     def admit_input(content):
         return sha256(content).hexdigest() in allowed
 
     return VisualComputerCapability(model, _admit_authored_task, admit_input, registration.max_steps,
-                                    registration.reasoning_effort, json_digest(identity))
+                                    registration.reasoning_effort, json_digest(identity),
+                                    reviewed_sources=reviewed_sources)
 
 
-def _registered_capability(entry, binding):
-    visual = _load_visual(entry) if isinstance(entry, _VisualCapabilityEntry) else None
+def _registered_capability(entry, binding, *, reviewed_sources=()):
+    visual = _load_visual(entry, reviewed_sources) if isinstance(entry, _VisualCapabilityEntry) else None
     if isinstance(entry.verify, _ExpectedDigest):
         verify = entry.verify.verify
     elif entry.verify == 'same_bytes':
@@ -262,6 +268,7 @@ def _registered_capability(entry, binding):
     application = ArtifactApplication(binding=binding, window_module=window_module, dpi_compatibility=entry.dpi_compatibility,
                                       allow_local_visual=isinstance(entry, _ScriptedCapabilityEntry) and entry.allow_local_visual,
                                       allow_synthetic_frames=visual is not None,
+                                      require_explicit_finish=bool(reviewed_sources),
                                       working_copy=visual is not None and entry.visual.working_copy,
                                       screenshot_only=visual is not None and entry.visual.screenshot_only,
                                       screenshot_keys=entry.visual.screenshot_keys if visual is not None else (),
@@ -271,9 +278,9 @@ def _registered_capability(entry, binding):
                               video_frame_check=entry.video_frame_check)
 
 
-def visual_application_capability(*, binding, **registration):
+def visual_application_capability(*, binding, reviewed_sources=(), **registration):
     entry = _VisualCapabilityEntry.model_validate({'application': {'id': binding.id}, **registration})
-    return _registered_capability(entry, binding)
+    return _registered_capability(entry, binding, reviewed_sources=reviewed_sources)
 
 
 def load_computer_capabilities(path: Path) -> dict[str, ComputerCapability]:

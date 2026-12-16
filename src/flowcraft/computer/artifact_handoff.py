@@ -29,6 +29,7 @@ class ArtifactApplication(BaseModel):
     window_module: WindowModuleBinding | None = Field(default=None, exclude_if=lambda value: value is None)
     dpi_compatibility: DisplayCompatibility | None = Field(default=None, exclude_if=lambda value: value is None)
     allow_synthetic_frames: StrictBool = False
+    require_explicit_finish: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     working_copy: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     screenshot_only: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     screenshot_keys: tuple[ScreenshotKey, ...] = Field(default=(), max_length=1, exclude_if=lambda value: not value)
@@ -38,6 +39,8 @@ class ArtifactApplication(BaseModel):
 
     @model_validator(mode='after')
     def check_screenshot_grant(self):
+        if self.require_explicit_finish and not self.allow_synthetic_frames:
+            raise ValueError('Visual completion requires explicit synthetic frame authorization')
         if self.screenshot_keys and not self.screenshot_only:
             raise ValueError('Screenshot keys require a registered screenshot surface')
         if self.screenshot_only and not self.allow_synthetic_frames:

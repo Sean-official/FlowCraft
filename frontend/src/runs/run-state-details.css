@@ -24,6 +24,6 @@
 .recoverable-runs ul .button :is(strong, .pending-run-name) { overflow-wrap: anywhere; }
 .recoverable-runs ul .button svg { flex: none; }
 .purpose-card[data-execution-state=PAUSED] {
-  --purpose-card-status: #874009;
+  --purpose-card-status: var(--warning);
   border-color: #c28e46;
 }

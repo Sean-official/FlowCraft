@@ -34,16 +34,33 @@ def _literal_text(value):
     return not PureWindowsPath(value).is_reserved() and (
         bool(re.fullmatch(r'[+-]?[0-9]+\.[0-9]+', value))
         or bool(re.fullmatch(r'(?:[0-9]{1,6}\.)?[0-9]{1,2}:[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,7})?', value))
-        or all(unicodedata.category(char)[0] in 'LMN' or char in ' _+-=<>(),≤≥≠' for char in value)
+        # Common Chinese text and numeric measurements in a form. Keep path
+        # separators, environment expansion and arbitrary extensions out.
+        or all(unicodedata.category(char)[0] in 'LMN' or char in ' _+-=<>(),≤≥≠，。！？、；：（）【】《》“”‘’—…'
+               for char in re.sub(r'(?<=[0-9])\.(?=[0-9])', '', value))
     )
 
 
-def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=()):
+def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=(), verify_picker_input=None):
     paths = (source,) if output is None else (source, output)
     file_values = {os.path.normcase(value) for path in paths for value in (str(path), path.name)}
 
     def policy(action, observation, prepared):
         target = prepared.target
+        if (observation is not None and isinstance(observation.capture.private, dict)
+                and observation.capture.private.get('private_shell_namespace') is True):
+            from flowcraft.computer.shell_dialog import staged_file_action, save_dialog_controls
+            opening = save_dialog_controls(observation.capture) is None
+            if opening and verify_picker_input is None:
+                return 'deny'
+            expected = staged_file_action(observation, source if opening else None, output)
+            if (expected is None or expected != action or target is None or target.id != action.target):
+                return 'deny'
+            if opening:
+                verify_picker_input()
+            # The filename is supplied by the host. Committing still needs an
+            # independent operator decision, bound to the filled-in dialog.
+            return 'allow' if action.action == 'type_text' and prepared.effect == 'interaction' else 'approve'
         if target is None:
             if (screenshot_only and action.target is None and isinstance(observation.capture.private, dict)
                     and observation.capture.private.get('screenshot_only') is True):
@@ -69,6 +86,11 @@ def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=()
             return 'deny'
         if action.action == 'scroll' and prepared.effect == 'interaction':
             return 'allow'
+        if (action.action == 'select_text' or action.action == 'key_combo' and action.shortcut == 'select_all'):
+            if (prepared.effect == 'interaction' and prepared.backend == 'native_edit_message'
+                    and prepared.metadata.get('method') == 'EM_SETSEL' and target.role == 'edit'
+                    and target.focused and not target.sensitive):
+                return 'allow'
         return 'approve'
 
     return policy
@@ -198,7 +220,7 @@ def open_artifact_application_host(directory, desktop, check):
             return cleanup
         try:
             if task_window is not None:
-                cleanup = task_window.close(job, wait_for_descendants=check if accepted is not None else None)
+                cleanup = task_window.close(job, wait_for_descendants=check)
             else:
                 remaining = job.active_count()
                 released = (remaining == 0 and (process is None or process.poll() is not None)
@@ -292,6 +314,7 @@ def open_artifact_application_host(directory, desktop, check):
         yield OwnedBackgroundWindow(
             root, handoff['resource_key'], task_window.check_task_window, close,
             policy=artifact_policy(opened, None if readback_only else output, screenshot_only=application.screenshot_only,
+                                   verify_picker_input=check_source if not working and not readback_only else None,
                                    screenshot_keys=application.screenshot_keys),
             click_verifier=None if readback_only else clicked,
             verify_result=lambda: result_verified, metadata=None if readback_only else metadata,

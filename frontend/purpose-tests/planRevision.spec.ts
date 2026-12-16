@@ -216,6 +216,10 @@ test('selects a table at the checkpoint and retains the revision in the same run
   await expect(canvas.getByTestId('task-find')).toHaveAttribute('data-execution-state','SUCCEEDED');
   await expect(canvas.getByTestId('task-find')).toHaveCSS('background-color','rgb(204, 235, 216)');
   await expect(canvas.getByTestId('task-publish')).toHaveAttribute('data-execution-state','NEEDS_REVIEW');
+  const decisionNode=canvas.getByTestId('task-publish');
+  await expect(decisionNode).toContainText('请选择要处理的数据');
+  await decisionNode.getByRole('button',{name:/需人工核对，查看运行详情/}).click();
+  await expect(review.getByRole('heading')).toBeFocused();
   await expect(canvas.getByTestId('task-verify')).toHaveAttribute('data-execution-state','PENDING');
   await expect(canvas.getByTestId('task-verify')).toHaveCSS('background-color','rgb(233, 237, 242)');
   await expect(canvas.getByTestId('task-find')).toBeInViewport({ratio:.9});
@@ -258,7 +262,9 @@ test('selects a table at the checkpoint and retains the revision in the same run
   expect(finished.runtime.model_calls).toBe(0);
   const [newStep] = finished.plan_revisions[0].added_steps;
   const extraction = canvas.getByTestId('task-runtime:'+newStep);
-  await expect(page.locator('.studio-run-strip .studio-progress').first()).toContainText('4/4 节点');
+  await expect(legend).toContainText('4/4 步');
+  await expect(legend.getByRole('progressbar',{name:'步骤进度'})).toHaveAttribute('value','4');
+  await expect(page.locator('.studio-run-strip .studio-progress')).toHaveCount(0);
   await expect(extraction).toContainText('提取信息');
   await expect(extraction).toHaveAttribute('data-execution-state','SUCCEEDED');
   await expect(canvas.getByTestId('task-verify')).toHaveAttribute('data-execution-state','SUCCEEDED');

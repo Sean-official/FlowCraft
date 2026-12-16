@@ -7,9 +7,24 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import importlib
+import importlib.util
 import re
 import sys
 import threading
+
+
+def native_runtime_available() -> bool:
+    """Probe driver imports only. Do not initialize UI Automation or open a desktop."""
+    if sys.platform != 'win32':
+        return False
+    try:
+        # Merely finding a .pyd is insufficient when its dependent DLL is missing.
+        for module in ('win32api', 'win32process', 'win32event', 'win32gui', 'win32job', 'win32con', 'psutil'):
+            importlib.import_module(module)
+        return all(importlib.util.find_spec(name) is not None for name in ('pythoncom', 'comtypes'))
+    except (ImportError, OSError, ValueError):
+        return False
 
 
 class NativeProcessHandle:
@@ -186,7 +201,7 @@ class ForeignThreadDesktopDenied(PermissionError):
 
 
 def window_thread_matches_desktop(api, hwnd, thread, pid, desktop):
-    """Read the target thread's desktop or prove membership of its exact root window."""
+    """Read a thread's desktop or prove it through an enumerated same-thread root."""
     try:
         return api.thread_name(thread) == desktop
     except ForeignThreadDesktopDenied:
@@ -200,11 +215,20 @@ def window_thread_matches_desktop(api, hwnd, thread, pid, desktop):
     if api.object_name(handle) != desktop or api.input_name() == desktop:
         return False
 
-    def matches_root():
-        return (win32gui.IsWindow(hwnd) and win32gui.GetAncestor(hwnd, 2) == hwnd
-                and tuple(win32process.GetWindowThreadProcessId(hwnd)) == (thread, pid))
+    if not win32gui.IsWindow(hwnd):
+        return False
+    root = win32gui.GetAncestor(hwnd, 2)  # GA_ROOT
+    if not root:
+        return False
 
-    return (matches_root() and hwnd in api.windows(handle) and matches_root()
+    def matches():
+        return (win32gui.IsWindow(root) and win32gui.IsWindow(hwnd)
+                and win32gui.GetAncestor(hwnd, 2) == root
+                and win32gui.GetAncestor(root, 2) == root
+                and tuple(win32process.GetWindowThreadProcessId(hwnd)) == (thread, pid)
+                and tuple(win32process.GetWindowThreadProcessId(root)) == (thread, pid))
+
+    return (matches() and root in api.windows(handle) and matches()
             and api.thread_handle() == handle and api.input_name() != desktop)
 
 

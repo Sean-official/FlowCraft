@@ -1,0 +1,31 @@
+.boundary-inspector {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  background: var(--panel); color: var(--text); font-size: 13px;
+}
+.boundary-inspector > header {
+  display: flex; align-items: center; gap: 8px; flex: none; padding: 10px 14px; border-bottom: 1px solid var(--border);
+}
+.boundary-inspector > header > svg { color: var(--primary); }
+.boundary-inspector h2 { margin: 0; font-size: 15px; flex: 1; }
+.boundary-body { overflow: auto; padding: 12px; min-height: 0; }
+.boundary-inspector > header .button { flex: none; }
+.boundary-body .workflow-deliverable-toolbar { position: static; }
+.boundary-body .workflow-deliverables { margin-bottom: 0; }
+.boundary-body .workflow-delivery-results { margin-top: 0; }
+.workflow-inputs { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.workflow-inputs h3,.workflow-inputs p { margin: 0; }
+.workflow-input { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 12px; }
+.workflow-input p { margin-top: 6px; color: var(--muted); }
+.boundary-inspector[data-docked=true] { flex: 0 0 auto; max-height: min(38vh,330px); border-top: 1px solid var(--border); }
+.boundary-inspector[data-docked=true] .boundary-body { padding: 8px 14px; }
+.boundary-inspector[data-docked=true] .workflow-delivery-results > header { display: none; }
+.boundary-inspector[data-docked=true] .delivery-version-status { margin: 0; }
+.boundary-inspector[data-docked=true] .delivery-snapshot-items { align-items: start; }
+.boundary-inspector[data-docked=true] :is(.workflow-deliverable-list,.delivery-snapshot-items,.workflow-inputs) {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(280px,100%),1fr)); gap: 8px;
+}
+.boundary-inspector[data-docked=true] .workflow-inputs h3 { align-self: center; }
+@media(min-width:900px) {
+  .boundary-inspector[data-docked=true] .workflow-deliverables { display: grid; grid-template-columns: 290px minmax(0,1fr); }
+  .boundary-inspector[data-docked=true] .workflow-deliverable-list { border-top: 0; align-items: start; }
+}

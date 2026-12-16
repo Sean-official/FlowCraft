@@ -106,19 +106,3 @@ export function describeTableFilter({column, op, type, value}: TableFilter) {
   const text = type === 'boolean' ? (value === 'true' ? '是' : '否') : type === 'text' ? `「${value}」` : value;
   return `${column} ${filterOperators[op]}${hasComparisonValue(op) ? ' ' + text : ''}`;
 }
-
-export function tableGrouping(projection: TableProjection) {
-  const group = projection.rules.group;
-  if (!group || typeof group !== 'object' || !('by' in group) || !Array.isArray(group.by)) return '';
-  const columns = group.by.filter((name): name is string => typeof name === 'string');
-  return columns.length ? `按${columns.join('、')}汇总` : '';
-}
-
-export function tableRuleSummary(projection: TableProjection) {
-  const count = (key: string) => Array.isArray(projection.rules[key]) ? projection.rules[key].length : 0;
-  const filtered = count('where');
-  const sorted = count('sort');
-  const limit = readTableLimit(projection);
-  return [tableGrouping(projection), filtered ? `${filtered} 个筛选条件` : '', sorted ? `按 ${sorted} 列排序` : '',
-    limit ? `最多 ${limit} 行` : ''].filter(Boolean).join(' · ');
-}

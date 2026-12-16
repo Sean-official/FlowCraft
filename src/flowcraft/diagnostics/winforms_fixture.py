@@ -463,7 +463,26 @@ class _NativeFixture:
             self.raw_input_registration.update(attempted=True, registered=ok, flags="RIDEV_INPUTSINK",
                                                error_code=0 if ok else ctypes.get_last_error())
 
-    def run(self):
+    def _file_dialog(self, mode):
+        """A genuine Windows picker. Never open or write the returned filename."""
+        import win32gui
+        import win32con
+        assert_private_desktop(self.desktop)
+        opening = mode == 'open'
+        show = win32gui.GetOpenFileNameW if opening else win32gui.GetSaveFileNameW
+        expected = self.directory / ('sample.txt' if opening else 'result.txt')
+        flags = (win32con.OFN_NOCHANGEDIR | win32con.OFN_EXPLORER | win32con.OFN_PATHMUSTEXIST
+                 | 0x02000000 | (win32con.OFN_FILEMUSTEXIST if opening else win32con.OFN_OVERWRITEPROMPT))
+        try:
+            selected, *_ = show(hwndOwner=self.hwnd, InitialDir=str(self.directory),
+                                Title='Open' if opening else 'Save As', Flags=flags)
+        except win32gui.error as error:
+            if error.winerror != 0:
+                raise
+            selected = None
+        _atomic_json(self.directory / 'selection.json', {'matched': selected == str(expected)})
+
+    def run(self, file_dialog=None):
         import psutil
         self._register(self.class_name, self.main_callback)
         self._register(self.canvas_class, self.canvas_callback)
@@ -515,6 +534,8 @@ class _NativeFixture:
                 "controls": windows, "layout": {name: list(box) for name, box in LAYOUT.items()},
                 "text_limit": TEXT_LIMIT, "event_limit": EVENT_LIMIT, "canvas_uia_patterns": [],
                 "raw_input_registration": dict(self.raw_input_registration)})
+            if file_dialog:
+                self._file_dialog(file_dialog)
             message = wintypes.MSG()
             while True:
                 status = self.user.GetMessageW(ctypes.byref(message), None, 0, 0)
@@ -540,11 +561,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--desktop", required=True)
+    parser.add_argument("--file-dialog", choices=("open", "save"))
     args = parser.parse_args(argv)
     desktop = assert_private_desktop(args.desktop)
     directory = checked_directory(args.directory)
     enable_physical_dpi()
-    return _NativeFixture(directory, desktop).run()
+    return _NativeFixture(directory, desktop).run(args.file_dialog)
 
 
 if __name__ == "__main__":

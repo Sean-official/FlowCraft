@@ -494,6 +494,12 @@ class NativeWindow:
         else:
             raise Denied('Unsupported native edit shortcut')
 
+    def edit_select_range(self, hwnd, start, end):
+        if (type(start) is not int or type(end) is not int or not 0 <= start < end <= 2048
+                or not self._editable(hwnd)):
+            raise Denied('Selection requires a bounded range in an owned writable standard edit')
+        self.send(hwnd, 0xB1, start, end)  # EM_SETSEL, native UTF-16 offsets.
+
     def legacy_replace(self,hwnd,text):
         """Replace one legacy editor through only its owned private input queue."""
         import win32api,win32gui,win32process

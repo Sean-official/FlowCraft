@@ -4,15 +4,15 @@
   gap: 10px;
   margin-block: 0 12px;
   padding: 12px;
-  border: 1px solid color-mix(in srgb,var(--review) 20%,white);
+  border: 1px solid color-mix(in srgb,var(--review) 20%,var(--surface));
   border-radius: 12px;
-  background: color-mix(in srgb,var(--review-bg) 70%,white);
+  background: color-mix(in srgb,var(--review-bg) 70%,var(--surface));
   color: var(--text);
   font-size: 13px;
   line-height: 1.65;
 }
 .run-review > svg { flex: none; margin-top: 3px; color: var(--review); }
-.run-review[data-model-failed] { background: var(--danger-bg); border-color: color-mix(in srgb,var(--danger) 20%,white); }
+.run-review[data-model-failed] { background: var(--danger-bg); border-color: color-mix(in srgb,var(--danger) 20%,var(--surface)); }
 .run-review[data-model-failed] > svg { color: var(--danger); }
 .run-review-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .run-review-content h3 { margin: 0; font-size: 14px; }
@@ -27,5 +27,5 @@
 .plan-data-choices input { margin: 0; accent-color: var(--primary); }
 .step-replan { margin-block: 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .step-replan summary { cursor: pointer; font-weight: 600; color: var(--primary); }
-.step-replan p { margin: 8px 0; font-size: 12px; color: #475467; }
+.step-replan p { margin: 8px 0; font-size: 12px; color: var(--muted); }
 .step-replan textarea { width: 100%; min-height: 64px; margin-top: 4px; }

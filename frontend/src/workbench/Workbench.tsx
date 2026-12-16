@@ -9,6 +9,9 @@ import DesktopPreview from '../runs/DesktopPreview';
 import BackgroundEvidence,{BackgroundApproval} from '../runs/BackgroundEvidence';
 import BrowserCollectionHistory, {BrowserCollectionResults} from '../runs/BrowserCollectionHistory';
 import WorkflowStart from './WorkflowStart';
+import FocusInspector from './FocusInspector';
+import {canvasRunFacts} from '../runs/canvasFacts';
+import {AppearancePicker,useAppearance} from './AppearancePicker';
 import PlanOverview,{runCounts} from './PlanOverview';
 import WorkflowDecision from './WorkflowDecision';
 import WorkbenchHelp from './WorkbenchHelp';
@@ -62,8 +65,12 @@ import GoalParameters from '../workflows/legacy/GoalParameters';
 import RunAuthorizationDialog from '../runs/RunAuthorizationDialog';
 import UnknownModelRetryDialog from '../runs/UnknownModelRetryDialog';
 import LegacyAuthoringPanel from '../workflows/legacy/LegacyAuthoringPanel';
-import WorkflowDeliverables from '../workflows/editor/WorkflowDeliverables';
+import WorkflowDeliverables, {appendDeliverables} from '../workflows/editor/WorkflowDeliverables';
+import BoundaryInspector, {endCaption} from './BoundaryInspector';
+import type {BoundaryKind} from '../workflows/purpose/canvas/graphModel';
+import type {DeliverySnapshot} from '../runs/types';
 import DesktopEnvironmentDialog from '../desktop/DesktopEnvironmentDialog';
+import {useDesktopChoices} from '../desktop/useDesktopChoices';
 import {InsertionActions,edgeTypes,nodeTypes} from '../workflows/legacy/LegacyCanvasParts';
 import {edgeKey,edgeProblems,scopeLabel,suggestionGraph,workflowScope} from '../workflows/legacy/authoring';
 import {nextName} from '../workflows/names';
@@ -90,6 +97,7 @@ const narrowWindow='(max-width: 680px)';
 const modalSelector='dialog[open], [role="dialog"][aria-modal="true"]';
 const purposeInstructionLimit=2000;
 export default function Workbench(){
+  const appearance=useAppearance();
   const {boot,updateDesktopCatalog,name:fileWorkflowName,spec,nodes,edges,setSelected:setFileSelection,validation,validationProblem,run,checking,running,issue,runIssue,notice,fitKey,history,reviewOpen,setReviewOpen,workspaceFile,columnsFor,workflowId,
     cancelPending,pausePending,busy,editingLocked:workflowLocked,fileInput,current,displayNodes,newTask,loadRun,onNodesChange,onEdgesChange,onConnect,onDelete,validate,execute,cancel,pause,decide,resume,
     modelContinuationKind,continueModel,modelContinuePending,modelContinueIssue,
@@ -131,7 +139,7 @@ export default function Workbench(){
   const [workspaceRefresh,setWorkspaceRefresh]=useState(0);
   const [workspaceEntryChange,setWorkspaceEntryChange]=useState<WorkspaceEntryChange|null>(null);
   const [desktopMode,setDesktopMode]=useState(false);
-  const [desktopSetup,setDesktopSetup]=useState<{onSelected?:Parameters<ChooseDesktopApplication>[0];applicationId?:string}|null>(null);
+  const [desktopSetup,setDesktopSetup]=useState<{onSelected?:Parameters<ChooseDesktopApplication>[0];applicationId?:string;fromLibrary?:boolean}|null>(null);
   const chooseDesktopApplication:ChooseDesktopApplication=onSelected=>setDesktopSetup({onSelected});
   const [panel,setPanel]=useState<WorkbenchPanel>(()=>new URLSearchParams(window.location.search).has('run')?'run':'workflow');
   const [detailsExpanded,setDetailsExpanded]=useState(panel==='run');
@@ -142,6 +150,9 @@ export default function Workbench(){
   const [requestedRunFocus,setRequestedRunFocus]=useState<string|null>(null);
   const [historyScope,setHistoryScope]=useState('workflow');
   const [deliverableSource,setDeliverableSource]=useState<OutputRef|null>(null);
+  const [boundary,setBoundary]=useState<BoundaryKind|null>(null);
+  const [editDelivery,setEditDelivery]=useState(false);
+  const [snapshot,setSnapshot]=useState<DeliverySnapshot|null>(null);
   const [fullCanvas,setFullCanvas]=useState(false);
   const [insertScope,setInsertScope]=useState<AuthoringScope>(workflowScope);
   const [aiScope,setAiScope]=useState<AuthoringScope|null>(null);
@@ -219,6 +230,8 @@ export default function Workbench(){
   const shownPurpose=showingRevision?revisedPlan.workflow:originalPurpose;
   const progress=displayPurposeProgress(showingOriginal?null:canvasRun);
   const purposeStatus=showingRevision&&progress?revisedPlanProgress(progress,revisedPlan):progress;
+  const runFacts=useMemo(()=>canvasRunFacts(showingOriginal?null:canvasRun,boot?.workspace,showingRevision?revisedPlan?.added:undefined),
+    [canvasRun,showingOriginal,boot?.workspace,showingRevision,revisedPlan]);
   const basePurposeLayout=purposeHistory?run?.editing_layout||{positions:{},viewport:null}:purposeLayout;
   const shownPurposeLayout=showingRevision?revisedPlanLayout(basePurposeLayout,revisedPlan)
     :viewingExecution&&!viewingHistory?{...basePurposeLayout,viewport:null}:basePurposeLayout;
@@ -239,7 +252,7 @@ export default function Workbench(){
   const blockedPurposeRun=!!purposePreview?.issue&&purposeGraph?.nodes.some(node=>
     node.id===purposePreview.nodeId&&node.kind==='purpose'&&!node.subflow?.nodes.length);
   const inspectedSubflow=inspectedCandidate?.subflow||inspectedPurpose?.subflow;
-  const purposeCapabilities=boot?.purpose_operations?.computer;
+  const purposeCapabilities=useDesktopChoices(boot?.purpose_operations?.computer);
   const purposePortOptions={historical:purposeGraph?.schema_version===4,capabilities:purposeCapabilities,
     chooseApplication:chooseDesktopApplication};
   const draftProblem=pausedDraft&&pausedPlan.failure?.location?.length?pausedPlan.failure:null;
@@ -272,6 +285,12 @@ export default function Workbench(){
   const canDraft=plannerConfigured&&!editingLocked&&!purposePending&&purposeInstruction.trim().length>=2
     &&!draftInstructionTooLong&&(purposeSource?.nodeId!==null||sourceIsValid);
   const historyLocked=editingLocked||!!preview||aiPending||!!purposePending||!!purposeSuggestion?.workflow;
+  const withBoundaries=drawGraph&&shownPurpose?.schema_version===5;
+  const canDeclare=withBoundaries&&shownPurpose===purposeGraph&&!historyLocked&&!draftPreview;
+  const boundaryRun=showingOriginal?null:canvasRun;
+  useEffect(()=>{
+    setBoundary(null);setEditDelivery(false);setDeliverableSource(null);
+  },[fitKey,workspaceFile,withBoundaries,viewingHistory,showingOriginal,pausedDraft?.runId,!!draftPreview]);
   const suggestedWorkspaceFilename=`${name.replace(/[<>:"/\\|?*]/g,'-').trim().slice(0,74)||'工作流'}${workspaceFile?' 副本':''}.workflow`;
   const beginWorkspaceSave=()=>{setSaveDirectory(workspaceDirectory);setWorkspaceSave(true);};
   const createWorkspaceFile=async(directory:string,title:string)=>{
@@ -290,6 +309,7 @@ export default function Workbench(){
     return change;
   };
   const showDetails=(next:WorkbenchPanel)=>{
+    setBoundary(null);
     setPanel(next);
     setDetailsExpanded(true);
     if(window.matchMedia(narrowWindow).matches)setSidebarOpen(false);
@@ -300,14 +320,16 @@ export default function Workbench(){
       if(problem.stepId)selectPurposeStep(problem.nodeId,problem.stepId);
       else selectNode(problem.nodeId);
       if(problem.failure.purpose_code==='PURPOSE_REVIEW_REQUIRED')setReviewSelection({canvas:canvasVersion,nodeId:problem.nodeId});
-    }else showDetails('workflow');
+    }else if(withBoundaries&&problem.location[0]==='deliverables')openBoundary('end',true);
+    else showDetails('workflow');
     setValidationFocus({canvas:canvasVersion,nodeId:problem.nodeId,stepId:problem.stepId,
       openSteps:problem.steps&&problem.failure.purpose_code!=='PURPOSE_UNEXPANDED'});
   };
   useEffect(()=>{
     if(!problemFocus)return;
     const frame=requestAnimationFrame(()=>{
-      const section=detailsPanel.current?.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])');
+      const section=document.getElementById('workflow-boundary-details')||
+        detailsPanel.current?.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])');
       const target=section?.querySelector<HTMLElement>('[data-problem-focus]:not(:disabled)')||section;
       const disclosure=target?.closest('details');
       if(disclosure)disclosure.open=true;
@@ -318,7 +340,7 @@ export default function Workbench(){
   },[problemFocus]);
   const openSidebar=()=>{
     setSidebarOpen(true);
-    if(window.matchMedia(narrowWindow).matches)setDetailsExpanded(false);
+    if(window.matchMedia(narrowWindow).matches){setBoundary(null);setDetailsExpanded(false);}
   };
   const showProjectFiles=()=>{setExplorerCommand({action:'browse'});openSidebar();};
   useEffect(()=>{
@@ -329,20 +351,47 @@ export default function Workbench(){
   },[]);
   useEffect(()=>setDefaultDirectory(workspaceDirectory),[workspaceDirectory,setDefaultDirectory]);
   useEffect(()=>{setWorkspaceRefresh(previous=>previous+1);setHistoryScope('workflow');setDeliverableSource(null);},[workspaceFile]);
+  const openBoundary=(kind:BoundaryKind|null,edit=false)=>{
+    if(!kind&&!boundary)return;
+    setBoundary(kind);
+    setEditDelivery(edit);
+    setDeliverableSource(null);
+    setDetailsExpanded(!!kind&&!fullCanvas);
+    if(kind){
+      setPanel('workflow');
+      if(window.matchMedia(narrowWindow).matches)setSidebarOpen(false);
+    }
+  };
   const showDeliverables=()=>{
     setDeliverableSource(null);
-    showDetails('workflow');
+    if(withBoundaries)openBoundary('end',true);
+    else showDetails('workflow');
     requestAnimationFrame(()=>deliverablesView.current?.focus());
   };
+  const assignOutput=(source:OutputRef)=>{
+    if(!canDeclare||!purposeGraph)return;
+    if(!purposeGraph.deliverables.some(item=>item.source.node===source.node&&item.source.output===source.output)){
+      const deliverables=appendDeliverables(purposeGraph,purposeGraph.deliverables,[source],purposeCapabilities);
+      if(deliverables.length>purposeGraph.deliverables.length)changePurpose({...purposeGraph,deliverables});
+    }
+    openBoundary('end',true);
+  };
   const declareOutput=(source:OutputRef)=>{
+    if(withBoundaries){assignOutput(source);return;}
+    if(authored.deliverables?.some(item=>item.source.node===source.node&&item.source.output===source.output)){
+      showDeliverables();
+      return;
+    }
     setDeliverableSource(source);
     showDetails('workflow');
   };
   const toggleDetails=()=>{
+    if(boundary){openBoundary(null);return;}
     if(detailsExpanded)setDetailsExpanded(false);
     else showDetails(panel);
   };
   const toggleFullscreen=()=>{
+    setBoundary(null);
     if(fullCanvas){
       const previous=earlierLayout.current;
       earlierLayout.current=null;
@@ -397,6 +446,10 @@ export default function Workbench(){
     if(desktopMode)return;
     const keyDown=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.isComposing)return;
+      if(boundary&&event.key==='Escape'&&!document.querySelector(modalSelector)){
+        openBoundary(null);
+        return;
+      }
       if(fullCanvas&&event.key==='Escape'&&!document.querySelector(modalSelector)){
         toggleFullscreen();
         return;
@@ -893,7 +946,8 @@ export default function Workbench(){
     &&['FAILED','PAUSED','INTERRUPTED'].includes(run.status)&&run.checkpoint_id&&backgroundRun;
   const canEditPausedRun=canResume&&run?.status==='PAUSED'&&!run.edit_waits_for_review&&run.purpose_document?.schema_version===5;
   const deliveryPanel=!run?.format_retired&&<WorkflowDeliveryPanel key={(viewingHistory?run?.workflow_id:workflowId)||'unbound'}
-    workspace={boot?.workspace} workflowId={(viewingHistory?run?.workflow_id:workflowId)||undefined} history={history} run={run} active={detailsExpanded&&panel==='run'}/>;
+    workspace={boot?.workspace} workflowId={(viewingHistory?run?.workflow_id:workflowId)||undefined} history={history} run={run}
+    active={detailsExpanded&&panel==='run'&&!boundary} onCurrent={setSnapshot}/>;
   const approval=backgroundRun&&run?.status==='WAITING_APPROVAL'?run.pending_approval:null;
   const pendingKind=approval&&approvalKind(approval);
   const approvalAction=pendingKind==='calendar'?'审阅日历提交':pendingKind==='move'?'审阅移动操作':'审阅覆盖操作';
@@ -905,20 +959,50 @@ export default function Workbench(){
   const linkedRunStatus=activeFileRun?.run_id===runId?runStatus
     :displayRunStatus(linkedHistory?.status??activeFileRun?.status??'',linkedHistory?.model_failure_kind,linkedHistory?.review_kind);
   const runPanelVisible=detailsExpanded&&panel==='run';
+  const focusDock=fullCanvas&&!detailsExpanded&&drawGraph&&!!shownPurpose&&!draftPreview&&!purposePreview;
+  const readOnlyCanvas=viewingHistory||showingRevision;
+  const deliveryEditor=(workflow:typeof authored,locked:boolean)=><WorkflowDeliverables workflow={workflow} locked={locked}
+    view={deliverablesView} source={deliverableSource} capabilities={purposeCapabilities}
+    problem={workflow===authored&&problem?.location[0]==='deliverables'?problem:undefined}
+    onSourceChange={setDeliverableSource} onChange={update=>{
+      if(locked||workflow!==authored)return;
+      if(purposeGraph)changePurpose({...purposeGraph,deliverables:update(purposeGraph.deliverables)});
+      else changeDeliverables(update);
+    }}/>;
+  const showSaved=boundaryRun?.status==='SUCCEEDED'&&!!shownPurpose?.deliverables.length;
+  const inspector=withBoundaries&&boundary&&shownPurpose&&<BoundaryInspector kind={boundary} workflow={shownPurpose}
+    docked={fullCanvas} close={()=>openBoundary(null)} configure={canDeclare?selectNode:undefined}
+    action={showSaved&&canDeclare&&<button type="button" className="button secondary" onClick={()=>setEditDelivery(value=>!value)}>
+      {editDelivery?'查看本次成果':'编辑交付清单'}</button>}>
+    {showSaved&&(!editDelivery||!canDeclare)?<WorkflowDeliveryPanel key={boundaryRun.run_id} currentOnly run={boundaryRun}
+      active workspace={boot?.workspace} onCurrent={setSnapshot}/>:deliveryEditor(shownPurpose,!canDeclare)}
+  </BoundaryInspector>;
+  const canvasSelection=readOnlyCanvas?historyFocus?.nodeId:selected;
+  const canvasStep=readOnlyCanvas?historyFocus?.stepId:selectedStep?.stepId;
+  const inspectOnCanvas=(id:string|null,parent?:string)=>{
+    setBoundary(null);
+    if(readOnlyCanvas){
+      if(run)setRunFocus(id?{runId:run.run_id,nodeId:parent??id,stepId:parent?id:undefined}:null);
+      return;
+    }
+    activateNode(parent??id);
+    if(parent&&id)setStepSelection({canvas:canvasVersion,nodeId:parent,stepId:id});
+  };
   const pendingRuns=!pausedDraft&&<RecoverableRuns history={visibleHistory} selected={runId} busy={busy}
     onSelect={id=>{setHistoryScope('project');openLinkedRun(id);}} onShowAll={openProjectRuns}/>;
   const missingSteps=nodeProblem?.failure.purpose_code==='PURPOSE_UNEXPANDED';
   const reviewSteps=nodeProblem?.failure.purpose_code==='PURPOSE_REVIEW_REQUIRED';
   const detailsToggle=<button className="button secondary canvas-details-toggle" type="button" aria-label="流程详情"
-    aria-expanded={detailsExpanded} aria-controls="workbench-details" title={detailsExpanded?'收起流程详情':'展开流程详情'} onClick={toggleDetails}>
-    {detailsExpanded?<PanelRightClose size={16} aria-hidden="true"/>:<PanelRightOpen size={16} aria-hidden="true"/>}
+    aria-expanded={detailsExpanded||!!inspector} aria-controls={inspector?'workflow-boundary-details':'workbench-details'}
+    title={detailsExpanded||inspector?'收起流程详情':'展开流程详情'} onClick={toggleDetails}>
+    {detailsExpanded||inspector?<PanelRightClose size={16} aria-hidden="true"/>:<PanelRightOpen size={16} aria-hidden="true"/>}
     <span>流程详情</span>
   </button>;
   const viewActions=<div className="canvas-view-actions">
     {!editorToolbar&&(detailsExpanded?detailsToggle:!!history.length&&<button type="button" className="button secondary"
       aria-controls="workbench-details" onClick={openProjectRuns}><History size={15}/>运行记录</button>)}
-    {(namedWorkflow||hasSteps||fullCanvas)&&<button className="icon-button" type="button" aria-label={fullCanvas?'退出全屏':'全屏画布'} title={fullCanvas?'退出全屏':'全屏画布'} onClick={toggleFullscreen}>
-      {fullCanvas?<Minimize size={17}/>:<Maximize size={17}/>}
+    {(namedWorkflow||hasSteps||fullCanvas)&&<button className="canvas-focus-toggle" type="button" aria-label={fullCanvas?'退出聚焦':'聚焦画布'} aria-pressed={fullCanvas} title={fullCanvas?'退出聚焦（Esc）':'聚焦画布，收起两侧面板'} onClick={toggleFullscreen}>
+      {fullCanvas?<Minimize size={16}/>:<Maximize size={16}/>}<span>{fullCanvas?'退出聚焦':'聚焦画布'}</span>
     </button>}
     {!pausedDraft&&<button ref={moreButton} className="icon-button" type="button" aria-label="更多操作" title="更多操作" aria-haspopup="dialog" onClick={()=>workflowActions.current?.showModal()}><MoreHorizontal size={19}/></button>}
   </div>;
@@ -930,6 +1014,7 @@ export default function Workbench(){
         onClick={()=>sidebarOpen?setSidebarOpen(false):openSidebar()}><PanelLeft size={18}/></button>
       <div className="studio-brand"><span className="brand-mark"><Workflow size={20} aria-hidden="true"/></span><span className="brand">Flow<span>Craft</span></span></div>
       <div className="top-right">
+        <AppearancePicker {...appearance}/>
         <WorkbenchHelp/>
         <span className="local-badge" data-connected={!!boot}><i/>{boot?'本地已连接':issue?'连接失败':'连接中…'}</span>
       </div>
@@ -964,7 +1049,7 @@ export default function Workbench(){
           {viewActions}
           <div className="toolbar-actions">
             {!viewingHistory&&<>
-              {hasSteps&&<button className="button secondary delivery-toggle" type="button" aria-label="设置交付" title="选择运行后要交付的结果"
+              {hasSteps&&!withBoundaries&&<button className="button secondary delivery-toggle" type="button" aria-label="设置交付" title="选择运行后要交付的结果"
                 aria-controls="workbench-panel-workflow" onClick={showDeliverables}><PackageCheck size={15}/><span>设置交付</span>
                 {!!authored.deliverables?.length&&<span>{authored.deliverables.length}</span>}</button>}
               <div className="studio-history-actions" role="group" aria-label="编辑历史">
@@ -1122,23 +1207,28 @@ export default function Workbench(){
           {!editorToolbar&&viewActions}
           {drawGraph&&shownPurpose?<>
             <PurposeCanvas key={purposeCanvasKey} workflow={shownPurpose}
-              layout={shownPurposeLayout}
+              layout={fullCanvas&&shownPurposeLayout.viewport?{...shownPurposeLayout,viewport:null}:shownPurposeLayout}
               onPickFile={historyLocked?undefined:(node,parent)=>{
                 setReadTarget({node,parent});readFileDialog.current?.showModal();
               }}
-              selected={viewingHistory||showingRevision?historyFocus?.nodeId:selected}
-              selectedStep={viewingHistory||showingRevision?null:selectedStep}
+              selected={boundary?null:canvasSelection}
+              selectedStep={boundary||readOnlyCanvas?null:selectedStep}
+              boundaries={withBoundaries?{selected:boundary,open:openBoundary,assign:canDeclare?assignOutput:undefined,
+                caption:endCaption(shownPurpose.deliverables.length,boundary==='end'&&editDelivery&&canDeclare?null:boundaryRun,snapshot)}:undefined}
+              onInspect={focusDock?inspectOnCanvas:undefined}
               onSelectStep={showingRevision?undefined:selectPurposeStep} onReview={reviewPurposeSteps}
               problem={viewingHistory?historyProblem:problem}
               focus={pausedImpact?impactFocus:viewingHistory?historyFocus||pausedFocus:problemFocus||pausedFocus}
-              onSelect={id=>{if(!viewingHistory&&!showingRevision){if(id)selectNode(id);else activateNode(null);}}}
+              onSelect={id=>{if(boundary)openBoundary(null);if(!viewingHistory&&!showingRevision){if(id)selectNode(id);else activateNode(null);}}}
               onChange={changePurpose} readOnly={editingLocked||!!draftPreview}
               onPositionsChange={movePurposeNodes} onSubflowLayoutChange={movePurposeSubflow}
               onViewportChange={fullCanvas||viewingExecution||!!draftPreview?undefined:movePurposeViewport}
-              statuses={purposeStatus} pausedMarks={pausedScope?.canvas} revisedParents={showingRevision?revisedPlan.revisedParents:undefined}
+              running={boundaryRun?.status==='RUNNING'&&runStatus==='RUNNING'&&!boundaryRun.plan_decision}
+              statuses={purposeStatus} runFacts={runFacts} onRunDetails={canvasRun&&!showingOriginal?openRunStatus:undefined}
+              pausedMarks={pausedScope?.canvas} revisedParents={showingRevision?revisedPlan.revisedParents:undefined}
               capabilities={purposeCapabilities} preview={viewingHistory?null:purposePreview}
               planning={viewingHistory?null:purposePending} requestFailure={viewingHistory?null:failedPurposePlan}
-              onDeliverable={historyLocked?undefined:declareOutput}
+              onDeliverable={historyLocked||!!draftPreview?undefined:declareOutput}
               onInsert={(source,target)=>{openLibrary();setPurposeInsert({source,target});}}
               onStepAdd={parent=>{openLibrary();setPurposeInsert({parent});}}
               onPlan={pausedDraft?undefined:id=>void requestPurposePlan(id)} onMissingMaterial={selectPurposeMaterial}
@@ -1211,8 +1301,13 @@ export default function Workbench(){
             </div></>}
           </section>}
         </div>
+        {fullCanvas&&inspector}
+        {focusDock&&!boundary&&shownPurpose&&<FocusInspector workflow={shownPurpose} selected={canvasSelection} step={canvasStep}
+          progress={purposeStatus} runFacts={runFacts} capabilities={purposeCapabilities}
+          inspect={readOnlyCanvas||editingLocked?undefined:()=>showDetails('node')}/>}
       </section>
-      <aside className="studio-context" id="workbench-details" ref={detailsPanel} aria-label="流程详情" hidden={!detailsExpanded}>
+      {!fullCanvas&&inspector&&detailsExpanded&&<aside className="studio-context" aria-label="起止节点详情">{inspector}</aside>}
+      <aside className="studio-context" id="workbench-details" ref={detailsPanel} aria-label="流程详情" hidden={!detailsExpanded||!!inspector}>
         <WorkbenchTabs active={panel} onChange={setPanel}/>
         <div id="workbench-panel-workflow" className="inspector workflow-settings" role="tabpanel" aria-labelledby="workbench-tab-workflow" hidden={panel!=='workflow'} tabIndex={-1} data-edit-area>
           <label className="parameter"><span>工作流名称</span>
@@ -1222,19 +1317,15 @@ export default function Workbench(){
               else changeName(value);
             }} onBlur={pausedDraft?pausedPlan.finishGroup:flushEdits} disabled={editingLocked||!editorToolbar}/>
           </label>
-          <WorkflowDeliverables workflow={authored} locked={historyLocked} view={deliverablesView} source={deliverableSource}
-            capabilities={purposeCapabilities} problem={problem?.location[0]==='deliverables'?problem:undefined}
-            onSourceChange={setDeliverableSource} onChange={update=>{
-              if(purposeGraph)changePurpose({...purposeGraph,deliverables:update(purposeGraph.deliverables)});
-              else changeDeliverables(update);
-            }}/>
+          {withBoundaries?<button type="button" className="button secondary" onClick={()=>openBoundary('end')}>
+            <PackageCheck size={15}/>查看交付清单</button>:deliveryEditor(authored,historyLocked)}
         </div>
         <div id="workbench-panel-run" className="results-panel" role="tabpanel" aria-labelledby="workbench-tab-run" hidden={panel!=='run'}>
           <RunHistorySelector history={visibleHistory} workflowId={workflowId} scope={historyScope} selected={runId}
             disabled={busy||!!pausedDraft} onScope={setHistoryScope} onSelect={selectRun} onRefresh={()=>void refreshHistory()}/>
         {run&&<div className="studio-run-strip run-progress" data-status={runStatus} ref={runStatusStrip} role="region" aria-label="本次运行状态" tabIndex={-1}>
           <span className={`run-status ${runStatus.toLowerCase()}`} role="status">{modelContinuePending?'正在继续…':STATUS[runStatus]||'状态未记录'}</span>
-          {!!runNodeCount&&<span className="studio-progress"><progress max={runNodeCount} value={completed} aria-label="已完成节点"/>{completed}/{runNodeCount} 节点
+          {!!runNodeCount&&(!currentOnCanvas||showingOriginal||stepCounts.total!==runNodeCount)&&<span className="studio-progress"><progress max={runNodeCount} value={completed} aria-label="已完成节点"/>{completed}/{runNodeCount} 节点
             {stepCounts.total!==runNodeCount&&<> · {stepCounts.completed}/{stepCounts.total} 步</>}</span>}
           {['RUNNING','PAUSING'].includes(run.status)&&run.content_model_progress&&<span className="studio-progress">
             {run.content_model_progress==='generating'?'AI 正在生成结果':'AI 已接收材料'}
@@ -1523,9 +1614,9 @@ export default function Workbench(){
       <header><h2 id="studio-library-title">节点库</h2><button className="icon-button" type="button" aria-label="关闭节点库" onClick={()=>nodeLibrary.current?.close()}><X size={20}/></button></header>
       <div className="studio-layer-body">
         {purposeGraph?<PurposeLibrary nested={!!purposeInsert.parent} disabled={editingLocked||!boot}
-          available={boot?.purpose_operations?.tools||{}} capabilities={boot?.purpose_operations?.computer||[]}
+          available={boot?.purpose_operations?.tools||{}} capabilities={purposeCapabilities||[]}
           contentAvailable={!!boot?.purpose_operations?.content}
-          onChooseApplication={()=>chooseDesktopApplication()}
+          onChooseApplication={onSelected=>setDesktopSetup({onSelected,fromLibrary:true})}
           onSelect={choice=>{
             const parent=purposeGraph.nodes.find(node=>node.id===purposeInsert.parent);
             const local=parent?.kind==='purpose'?(getSubflowCandidate(parent,purposePreview)?.subflow||parent.subflow)?.nodes||[]:purposeGraph.nodes;
@@ -1535,7 +1626,7 @@ export default function Workbench(){
             if('purpose'in choice)appendPurposeNode(newPurposeNode(nextName('purpose',used),choice.purpose));
             else if('content'in choice)appendPurposeNode(newContentOperation(nextName('content',used)));
             else if('computer'in choice)appendPurposeNode({id:nextName('computer',used),kind:'computer',capability:choice.computer?.id||'',
-              task:'',inputs:{},output:{kind:choice.computer?.output_kind||'file',format:choice.computer?.format}});
+              task:'',inputs:choice.source?{source:choice.source}:{},output:{kind:choice.computer?.output_kind||'file',format:choice.computer?.format}});
             else appendPurposeNode({id:nextName(choice.tool.split('.')[1],used),tool:choice.tool,
               inputs:choice.tool==='data.transform'?{rules:'{}'}:{}});
           }}/>:<>
@@ -1560,7 +1651,7 @@ export default function Workbench(){
       </div>
     </dialog>
     {desktopSetup&&<DesktopEnvironmentDialog onClose={()=>setDesktopSetup(null)} onCatalog={updateDesktopCatalog}
-      initialApplication={desktopSetup.applicationId} onSelected={desktopSetup.onSelected}/>}
+      initialApplication={desktopSetup.applicationId} onSelected={desktopSetup.onSelected} fromLibrary={desktopSetup.fromLibrary}/>}
     <dialog className="studio-layer-dialog studio-actions-dialog" ref={workflowActions} aria-labelledby="studio-actions-title" data-edit-area>
       <header><h2 id="studio-actions-title">更多操作</h2><button className="icon-button" type="button" aria-label="关闭更多操作" onClick={()=>workflowActions.current?.close()}><X size={20}/></button></header>
       <div className="studio-layer-body">

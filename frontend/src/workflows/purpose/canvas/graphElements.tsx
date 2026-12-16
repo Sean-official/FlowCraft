@@ -1,25 +1,30 @@
-import {createContext, useContext, useEffect, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useMemo, type ReactNode} from 'react';
 import {
   BaseEdge, EdgeLabelRenderer, Handle, Position, getSmoothStepPath, useStore, useUpdateNodeInternals,
   useViewport, type EdgeProps, type NodeProps,
 } from '@xyflow/react';
 import {
-  AlertTriangle, ArrowRight, ArrowRightToLine, Check, ChevronDown, ChevronUp, Circle, ClipboardList,
-  Clock, GitBranch, LoaderCircle, PackageCheck, Pause, PencilLine, Plus, RotateCcw, Sparkles, Target,
+  AlertTriangle, ArrowRight, ArrowRightToLine, Check, ChevronDown, ChevronRight, ChevronUp, Circle, ClipboardList,
+  Clock, GitBranch, LoaderCircle, PackageCheck, PackagePlus, Pause, PencilLine, Plus, RotateCcw, Sparkles, Target,
 } from 'lucide-react';
 import {isCompletedNodeStatus} from '../../../runs/types';
 import {PAUSED_PLAN_MARKS} from '../../../runs/plan/pausedPlanScope';
 import {TOOL_ICONS} from '../../tools';
-import {operationCaption} from './OperationParameters';
-import type {OutputRef} from '../../types';
+import {nodeFacts,type NodeFact} from '../nodeFacts';
+import type {OutputRef,WorkflowDeliverable} from '../../types';
 import {PURPOSE_PORT_LABELS, purposeNodeTitle} from '../nodeLabels';
 import {isFilePortKind} from '../operationCatalog';
+import {BoundaryCard} from './boundaries';
+import {deliveryPath, WirePattern} from './WirePattern';
 import {
   type ConnectionSource, type ConnectionTarget, type Port, type CanvasNode, type GroupNode,
   type CanvasEdge, inputHandleId, outputHandleId, orderInput, orderOutput, CHANGE_LABELS, executionStatusLabel,
 } from './graphModel';
 
 export const GraphActions = createContext<{
+  deliverables?:readonly WorkflowDeliverable[];
+  runFacts?:ReadonlyMap<string,NodeFact>;
+  onRunDetails?:()=>void;
   parameters: (id:string) => ReactNode;
   label: (id:string) => string;
   nodeReadOnly: (id:string)=>boolean;
@@ -43,10 +48,29 @@ const executionStatusIcons: Record<string, typeof Circle> = {
 };
 const pausedMarkIcons = {changed:PencilLine,recalculate:RotateCcw,retained:Check,pending:Clock,affected:GitBranch};
 
-function TaskStatus({state}: {state: string}) {
+const actionable=new Set(['PAUSED','NEEDS_REVIEW','WAITING_APPROVAL','UNKNOWN','INTERRUPTED','FAILED','MODEL_FAILED','MODEL_UNCONFIRMED','CONFLICT']);
+
+function TaskStatus({state,title}: {state:string;title:string}) {
+  const {onRunDetails}=useContext(GraphActions)!;
   const Icon = isCompletedNodeStatus(state) ? Check : state === 'RUNNING' ? LoaderCircle : executionStatusIcons[state] || Circle;
-  return <span className={`node-status ${state.toLowerCase()}`}><Icon size={state === 'DRAFT' ? 7 : 12}
-    className={state === 'RUNNING' ? 'spin' : undefined} aria-hidden="true" />{executionStatusLabel(state)}</span>;
+  const content=<><Icon size={state==='DRAFT'?7:12} className={state==='RUNNING'?'spin':undefined} aria-hidden="true"/>
+    {executionStatusLabel(state)}</>;
+  const className='node-status '+state.toLowerCase();
+  if(!onRunDetails||!actionable.has(state))return <span className={className}>{content}</span>;
+  return <button type="button" className={className+' nodrag nopan nokey'} aria-controls="workbench-panel-run"
+    aria-label={`${title} · ${executionStatusLabel(state)}，查看运行详情`}
+    onClick={event=>{event.stopPropagation();onRunDetails();}}>{content}<ChevronRight size={13} aria-hidden="true"/></button>;
+}
+
+function CardFacts({planned,receipt}:{planned:NodeFact[];receipt?:NodeFact}){
+  const facts=receipt?[receipt,...planned.filter(item=>item.label!==receipt.label&&item.value!==receipt.value)]:planned;
+  if(!facts.length)return null;
+  const details=facts.map(fact=>fact.label+' · '+(fact.detail||fact.value)).join('\n');
+  return <dl className="node-facts" aria-label="节点要点" title={details}>
+    {facts.slice(0,2).map((item,index)=><div key={item.label+index}>
+      <dt>{item.label}</dt><dd>{item.value}</dd>
+    </div>)}
+  </dl>;
 }
 
 function PortRow({port, id, title, direction, removable}: {
@@ -64,6 +88,9 @@ function PortRow({port, id, title, direction, removable}: {
   const ready = !readOnly && input && actions.canTarget(target);
   const active = !readOnly && !input && actions.armed?.type === 'data' && actions.armed.node === id && actions.armed.output === port.name;
   const label = `${title} ${input ? '输入' : '输出'} ${port.label}`;
+  const fileOutput=!input&&!id.startsWith('step:')&&port.kind&&isFilePortKind(port.kind);
+  const delivery=fileOutput&&actions.deliverables?.find(item=>item.source.node===id&&item.source.output===port.name);
+  const deliveryLabel=delivery?'已设为交付物 · '+delivery.name:'将 '+title+' 的 '+port.label+' 作为交付物';
   return <div className={`purpose-port purpose-port-${direction}${port.missing ? ' missing' : ''}`}
     data-purpose-input={input && !readOnly ? port.name : undefined} data-purpose-preview-port={port.preview ? direction : undefined}>
     <Handle id={input ? inputHandleId(port.name) : outputHandleId(port.name)} type={input ? 'target' : 'source'}
@@ -75,12 +102,13 @@ function PortRow({port, id, title, direction, removable}: {
       onClick={event => {event.stopPropagation(); if (input) actions.finish(target); else actions.arm(source);}}>
       {port.label}
     </button>
-    {!input && !id.startsWith('step:') && !readOnly && port.kind && isFilePortKind(port.kind) && actions.onDeliverable &&
+    {fileOutput&&(!readOnly&&actions.onDeliverable?
       <button type="button" className="purpose-icon-button purpose-deliverable-button nodrag nopan nokey"
-        aria-label={`将 ${title} 的 ${port.label} 作为交付物`} title="作为交付物"
+        data-declared={!!delivery} aria-label={deliveryLabel} title={deliveryLabel}
         onClick={event => {event.stopPropagation(); actions.onDeliverable?.({node: id, output: port.name});}}>
-        <PackageCheck size={14} />
-      </button>}
+        {delivery?<PackageCheck size={15} aria-hidden="true"/>:<PackagePlus size={14} aria-hidden="true"/>}
+      </button>:delivery&&<span className="purpose-deliverable-button" data-declared="true" role="img"
+        aria-label={deliveryLabel} title={deliveryLabel}><PackageCheck size={15} aria-hidden="true"/></span>)}
   </div>;
 }
 
@@ -119,8 +147,9 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
   const orderSource = {type: 'order', node: id} as const;
   const canSetOrder = !readOnly && actions.canTarget(orderTarget);
   const orderArmed = actions.armed?.type === 'order' && actions.armed.node === id;
-  const input = spec.kind === 'purpose' ? spec.purpose : spec.kind === 'content' ? spec.instruction :
-    spec.kind === 'computer' ? [data.application, spec.task].filter(Boolean).join(' · ') : operationCaption(spec);
+  const planned=useMemo(()=>nodeFacts(spec,data.application),[spec,data.application]);
+  const receipt=state?actions.runFacts?.get(id):undefined;
+  const editable=!spec.kind&&!state&&!readOnly;
   return <article data-testid={`task-${spec.id}`} data-purpose-graph-node={spec.id} data-purpose-parent={parent}
     data-operation={'tool' in spec ? spec.tool : spec.kind}
     data-execution-state={state} data-paused-plan={pausedMarks&&[...pausedMarks].join(' ')} className={
@@ -145,11 +174,11 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
       <div>{inputs.map(port => <PortRow key={port.name} port={port} id={id} title={title} direction="in" removable={diff === 'removed'} />)}</div>
       <div>{outputs.map(port => <PortRow key={port.name} port={port} id={id} title={title} direction="out" removable={diff === 'removed'} />)}</div>
     </div>}
-    {input && input !== title && <p className="purpose-card-description" title={input}>{input}</p>}
-    {!spec.kind && actions.parameters(id)}
+    <CardFacts planned={planned} receipt={receipt}/>
+    {editable&&actions.parameters(id)}
     <div className="purpose-card-footer">
       {details && <StepControls id={spec.id} title={title} steps={details.steps} expanded={details.expanded} onToggle={details.toggle} />}
-      {state && <TaskStatus state={state} />}
+      {state && <TaskStatus state={state} title={title}/>}
       {pausedMarks && [...pausedMarks].map(mark=>{
         const MarkIcon=pausedMarkIcons[mark];
         return <span key={mark} className="paused-plan-mark" data-plan-mark={mark}>
@@ -171,15 +200,25 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
 
 function GraphEdge({id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data, style}: EdgeProps<CanvasEdge>) {
   const actions = useContext(GraphActions)!;
-  const [path, labelX, labelY] = getSmoothStepPath({sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,
+  const centerX=data?.boundary==='delivery'?targetX-32:
+    targetX-sourceX>=58&&Math.abs(targetY-sourceY)>=95
+      ?sourceX+(targetX-sourceX)*(data?.type==='order' ? .31 : .69):undefined;
+  const [stepPath, labelX, labelY] = getSmoothStepPath({sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,centerX,
     borderRadius: 12, offset: data?.type === 'order' ? 27 : 16});
+  const path=data?.viaY===undefined?stepPath:deliveryPath(sourceX,sourceY,targetX,targetY,data.viaY);
+  const insert=data?.type==='order'&&!data.boundary&&!data.diff&&!data.group&&actions.onInsert;
+  // A return edge can cross the next card's header. Keep the insert control on its outgoing elbow.
+  const returning=data?.type==='order'&&sourceX>=targetX&&Math.abs(sourceY-targetY)>64;
+  const anchor=returning?{left:sourceX+27,top:sourceY+Math.sign(targetY-sourceY)*26}
+    :{left:labelX,top:labelY-(insert&&Math.abs(targetY-sourceY)<8?21:0)};
   return <>
     <BaseEdge id={id} path={path} markerEnd={markerEnd} style={style} />
-    {(data?.problem || ((data?.type === 'order' && !data.diff && !data.group) && actions.onInsert)) && <EdgeLabelRenderer>
-      <div className="purpose-edge-label nodrag nopan" style={{left: labelX, top: labelY}}>
+    <WirePattern {...{sourceX,sourceY,targetX,targetY,data,centerX,path}} stroke={style?.stroke} insert={!!insert}/>
+    {(data?.problem || insert) && <EdgeLabelRenderer>
+      <div className="purpose-edge-label nodrag nopan" style={anchor}>
         {data?.problem && <span className="purpose-edge-problem" title={data.problem}>材料来源需检查</span>}
-        {data?.type === 'order' && !data.diff && !data.group && actions.onInsert && <button type="button" className="purpose-icon-button"
-          aria-label={`在「${actions.label(source)}」和「${actions.label(target)}」之间插入节点`} onClick={() => actions.onInsert?.(source, target)}><Plus size={13} /></button>}
+        {insert && <button type="button" className="purpose-icon-button"
+          aria-label={`在「${actions.label(source)}」和「${actions.label(target)}」之间插入节点`} onClick={() => insert(source, target)}><Plus size={13} /></button>}
       </div>
     </EdgeLabelRenderer>}
   </>;
@@ -205,5 +244,5 @@ function GroupOutline({data,positionAbsoluteX,width}:NodeProps<GroupNode>) {
   </section>;
 }
 
-export const nodeTypes = {purposeGraphNode: GraphCard, purposeInlineGroup: GroupOutline};
+export const nodeTypes = {purposeGraphNode: GraphCard, purposeInlineGroup: GroupOutline, purposeBoundary: BoundaryCard};
 export const edgeTypes = {purposeGraphEdge: GraphEdge};
