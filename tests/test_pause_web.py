@@ -1,6 +1,7 @@
 """Local run control preserves a manually paused run across server restarts."""
 from contextlib import contextmanager
 import json
+from hashlib import sha256
 from threading import Event
 from time import monotonic, sleep
 import uuid
@@ -19,6 +20,8 @@ RUNS = '/api/runs'
 @pytest.mark.parametrize(('status', 'details', 'expected'), [
     ('NEEDS_REVIEW', {'plan_decision': {'options': [{}, {}]}}, 'plan_choice'),
     ('NEEDS_REVIEW', {'plan_decision': {'kind': 'browser_archive', 'options': [{}, {}]}}, 'plan_review'),
+    ('NEEDS_REVIEW', {'plan_decision': {'kind': 'browser_page'}}, 'page_choice'),
+    ('NEEDS_REVIEW', {'plan_decision': {'kind': 'chart_type'}}, 'chart_choice'),
     ('NEEDS_REVIEW', {'plan_decision': {'options': [{}]}}, 'plan_review'),
     ('NEEDS_REVIEW', {}, 'result_review'),
     ('PAUSED', {'error_type': 'ReplayBlocked'}, 'result_review'),
@@ -30,6 +33,64 @@ RUNS = '/api/runs'
 ])
 def test_history_review_kind(status, details, expected):
     assert history_review_kind({'status': status, **details}) == expected
+
+
+def test_business_review_is_durable_and_cannot_be_resumed_without_a_current_preview(project):
+    root, workspace = project
+    content = b'state,amount\nopen,16\nclosed,1\nopen,2\n'
+    (workspace / 'items.csv').write_bytes(content)
+    workflow = {
+        'schema_version': 5, 'name': 'Scoped review',
+        'nodes': [{'id': 'eligible', 'tool': 'data.transform',
+                   'goal_checks': [{'kind': 'filter_eq', 'column': 'state', 'value': 'open'}],
+                   'inputs': {'source': {'path':'items.csv','sha256':sha256(content).hexdigest()},
+                              'target': 'eligible.json',
+                              'rules': json.dumps({'where':[{'column':'state','op':'eq','value':'closed'}]})}}],
+        'deliverables': [{'name':'checked','source':{'node':'eligible','output':'path'}}],
+    }
+    with workbench(root, workspace) as client:
+        created = client.post(f'{FILES}/create',json={'name':workflow['name'],'directory':'','workflow':workflow})
+        assert created.status_code == 201, created.text
+        saved = created.json()
+        path = workspace / saved['path']
+        original = path.read_bytes()
+        body = {'workflow_file':{k:saved[k] for k in ('path','workflow_id','revision')},
+                'version':saved['version'],'request_id':str(uuid.uuid4())}
+        admitted = client.post(RUNS,json=body)
+        assert admitted.status_code == 202, admitted.text
+        url = f"{RUNS}/{admitted.json()['run_id']}"
+        before = wait_for(client,url,'PAUSED')
+        assert history_review_kind(before) == 'goal_review'
+        assert before['goal_review']['before'] == '保留 1 行'
+        assert before['goal_review']['after'] == '保留 2 行'
+        assert not (workspace / 'eligible.json').exists()
+    with workbench(root, workspace) as client:
+        pause = client.get(url).json()
+        assert pause['goal_review'] == before['goal_review']
+        assert pause['checkpoint_id'] == before['checkpoint_id']
+        keys = {k:pause[k] for k in ('version','checkpoint_id')}
+        assert client.post(url+'/resume',json={**keys,'request_id':str(uuid.uuid4())}).status_code == 409
+        edit = {**keys,'workflow':pause['purpose_document'],'layout':{'positions':{}}}
+        preview = client.post(url+'/paused-edit/preview',json=edit).json()
+        assert preview['goal_reviews'] == [before['goal_review']]
+        submitted = {**edit,'preview_digest':preview['preview_digest'],'request_id':str(uuid.uuid4())}
+        assert client.post(url+'/paused-edit',json=submitted).status_code == 409
+        edit['workflow']['nodes'][0]['inputs'].update(pause['goal_review']['patch'])
+        checked = client.post(url+'/paused-edit/preview',json=edit).json()
+        assert not checked['goal_reviews']
+        assert checked['preview_digest'] != preview['preview_digest']
+        applied = client.post(url+'/paused-edit',json={
+            **edit,'preview_digest':checked['preview_digest'],'request_id':str(uuid.uuid4())})
+        assert applied.status_code == 200, applied.text
+        assert not (workspace / 'eligible.json').exists()
+        start = client.post(url+'/resume',json={
+            **keys,'checkpoint_id':applied.json()['checkpoint_id'],'request_id':str(uuid.uuid4())})
+        assert start.status_code == 202, start.text
+        final = wait_for(client,url,'SUCCEEDED')
+        assert 'goal_review' not in final
+        assert final['task_progress']['verified'] == 2 and final['runtime']['model_calls'] == 0
+    assert path.read_bytes() == original
+    assert [row['amount'] for row in json.loads((workspace/'eligible.json').read_bytes())['records']] == ['16','2']
 
 
 @contextmanager

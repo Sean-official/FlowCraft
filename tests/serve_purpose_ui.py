@@ -20,6 +20,7 @@ from flowcraft.workflows.purpose.computer_steps import ComputerCapability
 from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec
 from flowcraft.workflows.tools import TaskTools
 from openai_fixtures import completed_content
+from page_fixture import catalog_fixture
 
 
 CAPABILITY = 'simulated_roster_console'
@@ -270,7 +271,8 @@ def main():
          patch.object(TaskTools, 'execute', hold_pause_test_step), \
          patch('flowcraft.web.server.discover_system_apps', return_value={'apps': [{'id': 'd' * 64, 'name': console.binding.name}]}):
         uvicorn.run(create_app(root, workspace, port=8774, purpose_mode=True, gateway=SimulatedPurposeGateway(),
-                               content_gateway=content_gateway, computer_capabilities={CAPABILITY: capability}),
+                               content_gateway=content_gateway, computer_capabilities={CAPABILITY: capability},
+                               browser_collection=catalog_fixture()),
                     host='127.0.0.1', port=8774, access_log=False)
 
 

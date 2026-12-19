@@ -116,8 +116,16 @@ def history_review_kind(job: dict) -> str | None:
     status = job.get('status')
     if job.get('format_retired') or status not in {'NEEDS_REVIEW', 'FAILED', 'INTERRUPTED', 'PAUSED'}:
         return None
+    if status == 'PAUSED' and job.get('goal_review'):
+        return 'goal_review'
     decision = job.get('plan_decision')
     if decision:
+        if decision.get('kind') == 'column_binding':
+            return 'column_choice'
+        if decision.get('kind') == 'browser_page':
+            return 'page_choice'
+        if decision.get('kind') == 'chart_type':
+            return 'chart_choice'
         if decision.get('kind') != 'browser_archive' and len(decision.get('options') or []) > 1:
             return 'plan_choice'
         return 'plan_review'
@@ -459,6 +467,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
         return {'computer': current_operations(capabilities)['computer'],
                 'managed': [{'id': entry.id, 'name': entry.binding.name, 'inputs': [source.path for source in entry.sources],
                              'format': entry.output_format,
+                             **({'interface_check': entry.interface_check.model_dump()} if entry.interface_check else {}),
                              'status': ('missing' if not Path(entry.binding.executable).is_file() else
                                         'verified' if entry.id in verified else 'authorized')}
                             for entry in entries]}
@@ -919,6 +928,7 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                     jobs.pop(run_id, None)
                     return
                 jobs[run_id].pop('edit_waits_for_review', None)
+                jobs[run_id].pop('goal_review', None)
                 current_action=jobs[run_id].get('current_action')
                 if 'plan_decision' not in report:
                     jobs[run_id].pop('plan_decision', None)
@@ -1117,6 +1127,9 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 job['runtime']={**job['runtime'],'execution':'legacy'}
             from flowcraft.artifacts.preview_frames import latest_preview
             response = {**job, 'live_approval': live}
+            if response.get('workflow') and response.get('plan_revisions'):
+                from flowcraft.workflows.replanning.column_routes import project_column_revisions
+                response['plan_revisions'] = project_column_revisions(response['workflow'], response['plan_revisions'])
             if response.get('browser_collection_progress'):
                 from flowcraft.workflows.web_collection import partial_sample_available
                 response['partial_sample_nodes'] = [
@@ -1144,6 +1157,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 response.update(failure=None, error_type=None, nodes={
                     node: 'PENDING' if state in stopped_states else state for node, state in job['nodes'].items()
                 })
+            if job['status'] != 'PAUSED':
+                response.pop('goal_review', None)
             if job['status'] not in {'RUNNING', 'PAUSING'}:
                 response.pop('content_model_progress', None)
             response.pop('review', None)
@@ -1515,6 +1530,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
             elif decision.get('options'):
                 raise HTTPException(409, '请选择本次运行的调整方式')
             paused_resume = job['status'] == 'PAUSED'
+            if paused_resume and job.get('goal_review'):
+                raise HTTPException(409, '请先核对业务要求，预览并确认调整后的计划。')
             if not (body.plan_choice is not None or body.retry_unsent_model or body.retry_unknown_model):
                 if job['status'] not in {'FAILED', 'WAITING_APPROVAL', 'INTERRUPTED', 'PAUSED'}:
                     raise HTTPException(409, '此状态不允许从检查点恢复')

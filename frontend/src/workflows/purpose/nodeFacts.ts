@@ -3,7 +3,7 @@ import {parseJsonSelection, parseTableProjection, validProjectionColumn} from '.
 import {describeTableFilter, readTableFilters, readTableLimit, readTableSorts, sortDirections,type TableFilter} from './tableRowRules';
 import type {PurposeGraphNode, PurposeValue} from './types';
 
-export type NodeFact={label:string; value:string; detail?:string};
+export type NodeFact={label:string;value:string;detail?:string;applicationStep?:{phase?:string;readback?:boolean}};
 
 const record=(item:unknown):item is Record<string,unknown>=>!!item&&typeof item==='object'&&!Array.isArray(item);
 const text=(value:PurposeValue|undefined)=>typeof value==='string'?value.trim():'';

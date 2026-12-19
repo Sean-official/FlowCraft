@@ -207,6 +207,34 @@ def test_repeating_authorization_reuses_id_and_distinguishes_source_paths(client
     assert [entry['id'] for entry in client.get(ENVIRONMENTS).json()['managed']] == [first, second]
 
 
+def test_interface_grants_are_distinct_and_keep_the_control_label_local(client, project):
+    registry, *_ = project
+    source = write_material(registry.policy.root, 'tasks.txt')
+    payload = {**registration(client, source), 'output_format': 'json'}
+    plain = register(client, payload)
+    condition = {'state': 'selected', 'label': '周报.txt'}
+    body = {**payload, 'interface_check': condition}
+    selected = register(client, body)
+    assert selected != plain and register(client, body) == selected
+    other = register(client, {**body, 'interface_check': {**condition, 'state': 'present'}})
+    assert other != selected
+    targeted = {**condition, 'role':'listitem'}
+    check_only = register(client, {**body, 'interface_check':targeted})
+    automatic = register(client, {**body, 'interface_check':{**targeted,'select_if_needed':True}})
+    assert check_only != automatic
+    assert registry.capabilities()[automatic].visual.interface_check.select_if_needed
+    assert not registry.capabilities()[check_only].visual.interface_check.select_if_needed
+    for invalid in ({**condition,'select_if_needed':True}, {**targeted,'state':'present','select_if_needed':True}):
+        assert client.post(ENVIRONMENTS,json={**body,'interface_check':invalid}).status_code == 422
+    catalog = client.get(ENVIRONMENTS).json()
+    assert catalog['managed'][1]['interface_check'] == condition
+    operation = next(item for item in catalog['computer'] if item['id'] == selected)
+    assert operation['terminal_only'] and 'target' not in operation['inputs'] and not operation['managed_target']
+    assert '周报.txt' not in str(catalog['computer'])
+    assert client.post(ENVIRONMENTS, json={**body, 'output_format': 'txt'}).status_code == 422
+    assert client.post(ENVIRONMENTS, json={**body, 'interface_check': {**condition, 'label':' '}}).status_code == 422
+
+
 def test_reordering_the_same_sources_reuses_the_original_authorization(client, project):
     registry, *_ = project
     sources = [write_material(registry.policy.root, name) for name in ('first.txt', 'second.txt')]

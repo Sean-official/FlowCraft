@@ -798,7 +798,7 @@ export function useWorkflowEditor(){
     const binding=revised??{version:run.version,checkpoint_id:run.checkpoint_id};
     const decision=run.plan_decision;
     if(choice!==undefined&&(!decision||
-      (!decision.options?.includes(choice)&&!(decision.kind==='browser_archive'&&decision.decline_option===choice))))return;
+      (!decision.options?.includes(choice)&&decision.decline_option!==choice)))return;
     const selected=choice===undefined?binding:{...binding,plan_choice:choice,plan_revision:decision!.revision};
     const key=stable({run_id:run.run_id,...selected});
     if(planResumeRequest.current?.key!==key)planResumeRequest.current={key,requestId:crypto.randomUUID()};

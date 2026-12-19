@@ -14,7 +14,13 @@ export type PurposeTrace = {steps:Record<string,{node:string;step?:string}>;purp
 export type PurposePortKind = ContentKind | 'path' | 'sha256' | 'integer' | 'directory' | 'url' | 'filename_pattern';
 export type PurposeTool = Exclude<ToolName, 'app.background_artifact' | 'app.save_text' | 'text.summarize'>;
 export type PurposeValue = string | WorkspaceFileInput;
-export type PurposeFixedNode = {id: string; name?:string|null; goal?:string|null; tool: PurposeTool; inputs: Record<string, PurposeValue>; kind?: never};
+export type BusinessGoal =
+  | {kind:'sum';column:string}
+  | {kind:'filter_eq';column:string;value:string}
+  | {kind:'match_once';row_id?:string}
+  | {kind:'selection';path:(string|number)[]};
+export type PurposeFixedNode = {id: string; name?:string|null; goal?:string|null; goal_checks?:BusinessGoal[];
+  tool: PurposeTool; inputs: Record<string, PurposeValue>; kind?: never};
 export type PurposeComputerNode = {
   id: string;
   kind: 'computer';

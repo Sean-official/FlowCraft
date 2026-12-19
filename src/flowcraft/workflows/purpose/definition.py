@@ -9,6 +9,7 @@ from typing import Annotated, Literal, TypeVar, get_args
 
 from pydantic import (
     AfterValidator, Discriminator, Field, PlainSerializer, StrictStr, StringConstraints, Tag, ValidationError,
+    model_validator,
 )
 from pydantic_core import PydanticCustomError
 
@@ -43,6 +44,7 @@ from flowcraft.workflows.definition import (
 )
 from flowcraft.artifacts.formats import FILE_FORMATS, OUTPUT_FORMATS, ContentKind
 from flowcraft.models.schema import FrozenModel
+from flowcraft.workflows.purpose.goal_contracts import GOAL_TOOLS, GoalCheck
 
 
 K = TypeVar('K')
@@ -87,7 +89,15 @@ class FixedNodeSpec(NodeSpec):
     id: NodeName
     name: StrictStr | None = Field(default=None, max_length=120, exclude_if=lambda value: not value)
     goal: StrictStr | None = Field(default=None, max_length=4000, exclude_if=lambda value: not value)
+    goal_checks: tuple[GoalCheck, ...] = Field(default=(), max_length=2, exclude_if=lambda value: not value)
     inputs: FrozenMap[NodeName, AuthoredValue] = Field(default_factory=lambda: MappingProxyType({}))
+
+    @model_validator(mode='after')
+    def validate_goal_checks(self):
+        kinds = {g.kind for g in self.goal_checks}
+        if len(kinds) != len(self.goal_checks) or any(GOAL_TOOLS[k] != self.tool for k in kinds):
+            raise ValueError('Each goal must apply to this tool and may only be declared once')
+        return self
 
 
 class ComputerOutputSpec(FrozenModel):

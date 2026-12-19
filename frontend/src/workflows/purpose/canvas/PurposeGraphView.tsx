@@ -21,8 +21,8 @@ import {
 import {GraphActions, StepControls, nodeTypes, edgeTypes} from './graphElements';
 import {buildBoundaries, deliverySource} from './boundaries';
 import {
-  positionNodes, buildGraphEdges, canvasGroupId, canvasNodeId, GROUP_PADDING, GROUP_HEADER_HEIGHT, getNodeRect, buildGroupEdges, buildCanvasNodes,
-  getCanvasBounds,
+  graphPositions, separatePreviewNodes, buildGraphEdges, canvasGroupId, canvasNodeId, GROUP_PADDING, GROUP_HEADER_HEIGHT, getNodeRect, buildGroupEdges, buildCanvasNodes,
+  getCanvasBounds, routePreviewEdge, COLUMN_PITCH,
 } from './graphLayout';
 
 const emptyPositions: Record<string, XYPosition> = {};
@@ -31,7 +31,7 @@ const noGroups: NonNullable<GraphViewProps['groups']> = {};
 
 const fitOptions = {padding:.09,maxZoom:1};
 
-function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,boundaries,runFacts,onRunDetails,pausedMarks,portOptions,details,groups=noGroups,
+function Canvas({graph,layout,comparison,selected,readOnly,statuses,running,deliverables,boundaries,runFacts,onRunDetails,pausedMarks,portOptions,details,groups=noGroups,
   onChange,onSelect,onSelectStep,onInspect,onInsert,onDeliverable,onPickFile,onPositionsChange,onSubflowLayoutChange,onViewportChange,problemNode,focus}:GraphViewProps){
   const element=useRef<HTMLDivElement>(null);
   const [armed,setArmed]=useState<ConnectionSource|null>(null);
@@ -45,18 +45,22 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
   const [clippedStepToggle,setClippedStepToggle]=useState<string|null>(null);
   const view=useReactFlow<DisplayNode,CanvasEdge>();
   const savedViewport=layout?.viewport??null;
-  const appliedViewport=useRef(savedViewport);
+  const comparing=!!comparison;
+  const appliedViewport=useRef({savedViewport,comparing});
   const canvasWidth=useStore(state=>state.height>0?state.width:0);
   const canvasHeight=useStore(state=>state.height);
   const density=useStore(state=>state.transform[2]<.58?'overview':state.transform[2]<.84?'compact':'detail');
   const nodesMeasured=useNodesInitialized();
   const fittedLayout=useRef('');
-  const structure=stable([graph.nodes.map(node=>node.id),getExecutionEdges(graph)]);
+  const structure=stable([graph.nodes.map(node=>node.id),getExecutionEdges(graph),comparison?.graph.nodes.map(node=>node.id)]);
   const fittingOnOpen=useRef(false);
   const autoViewport=useRef<CanvasLayout['viewport']>(null);
   useEffect(()=>{
-    if(!view.viewportInitialized||stable(savedViewport)===stable(appliedViewport.current))return;
-    appliedViewport.current=savedViewport;
+    if(!view.viewportInitialized)return;
+    // Locating a change pans a temporary preview. Restore the editor's saved view on return.
+    const previous=appliedViewport.current;
+    appliedViewport.current={savedViewport,comparing};
+    if(!(previous.comparing&&!comparing)&&stable(savedViewport)===stable(previous.savedViewport))return;
     if(savedViewport)void view.setViewport(savedViewport);
     else {
       // Focus mode removes both side panels. Fit after their new container
@@ -64,11 +68,17 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
       fittedLayout.current='';
       autoViewport.current=null;
     }
-  },[savedViewport,view]);
-  const fallback=useMemo(()=>positionNodes(graph,false),[graph]);
-  const mainEdges=useMemo(()=>buildGraphEdges(graph,undefined,portOptions),[graph,portOptions]);
+  },[savedViewport,comparing,view]);
+  const baseline=comparison?.graph;
+  const previous=comparison?.layout;
+  const positions=useMemo(()=>graphPositions(graph,false,layout?.positions,baseline,previous?.positions),
+    [graph,layout?.positions,baseline,previous?.positions]);
+  const mainEdges=useMemo(()=>buildGraphEdges(graph,baseline,portOptions),[graph,baseline,portOptions]);
   const main=buildCanvasNodes(graph,mainEdges,selected,readOnly,portOptions,statuses,problemNode,
-    {...fallback,...layout?.positions,...duringDrag},details,pausedMarks);
+    {...positions,...duringDrag},details,pausedMarks,undefined,baseline);
+  if(baseline)separatePreviewNodes(main,mainEdges,sizes,duringDrag);
+  const liveNodes=main.filter(node=>node.data.diff!=='removed');
+  const liveEdges=mainEdges.filter(edge=>edge.data?.diff!=='removed');
   const nodeMap=new Map(main.map(node=>[node.id,node]));
   const rects=new Map(main.map(node=>[node.id,getNodeRect(node.position,node,sizes)]));
   const obstacles=[...rects.values()];
@@ -79,20 +89,22 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
   for(const [parent,group] of Object.entries(groups)){
     const anchor=rects.get(parent);
     if(!anchor)continue;
-    const saved=layout?.subflows?.[parent];
+    const original=previous?.subflows?.[parent];
+    const saved=layout?.subflows?.[parent]??original;
     const preview=group.suggestionId&&suggestionPositions?.id===group.suggestionId?suggestionPositions.positions:{};
-    const basePositions={...positionNodes(group.graph,true),...saved?.positions};
+    const basePositions=graphPositions(group.graph,true,saved?.positions,group.baseline,original?.positions);
     const plan={...basePositions,...preview};
     const drawn=buildGroupEdges(group,parent,portOptions);
     const steps=buildCanvasNodes(group.graph,drawn,group.selected,readOnly||group.readOnly,portOptions,group.statuses,
       group.problemNode,plan,undefined,group.pausedMarks,parent,group.baseline);
+    if(group.baseline)separatePreviewNodes(steps,drawn,sizes,duringDrag);
     const footprint=steps.map(node=>getNodeRect(node.position,node,sizes));
     const width=Math.max(354,...footprint.map(box=>box.x+box.width+GROUP_PADDING));
     const height=Math.max(steps.length?245:132,...footprint.map(box=>box.y+box.height+GROUP_PADDING));
     const prior=saved&&{x:anchor.x+saved.origin.x,y:anchor.y+saved.origin.y};
     const point=placePurposeSubflow(anchor,{width,height},obstacles,prior);
     const bounds={...point,width,height};
-    const positions=Object.fromEntries(group.graph.nodes.map(step=>[step.id,plan[step.id]]));
+    const positions=Object.fromEntries(steps.filter(step=>step.data.diff!=='removed').map(step=>[step.data.spec.id,step.position]));
     const origin={x:point.x-anchor.x,y:point.y-anchor.y};
     placement[parent]={bounds,layout:{origin,positions},persist:group.persist};
     const originalSteps=new Set(group.baseline?.nodes.map(step=>step.id));
@@ -115,8 +127,8 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
   }
 
   const active=dragged||armed;
-  if(boundaries&&main.length){
-    const ends=buildBoundaries(main,mainEdges,rects,boundaries,deliverables??[],active);
+  if(boundaries&&liveNodes.length){
+    const ends=buildBoundaries(liveNodes,liveEdges,rects,boundaries,deliverables??[],active);
     for(const node of ends.nodes){
       rects.set(node.id,{...node.position,width:node.width!,height:node.height!});
       scene.push(node);
@@ -153,7 +165,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
     return ()=>cancelAnimationFrame(frame);
   },[savedViewport,view,canvasWidth,canvasHeight,nodesMeasured,sizes,focus?.nodeId,structure]);
 
-  function reveal(parent:string,step?:string,openGroup=false,locate=false){
+  function reveal(parent:string,step?:string,openGroup=false,locate=false,review=false){
     const {rects}=currentScene.current;
     const panel=element.current;
     const node=rects.get(parent);
@@ -176,7 +188,10 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
     const fitZoom=box?Math.min(width/box.width,height/box.height):viewport.zoom;
     const selected=hot??node;
     const readableZoom=Math.min(1,width/selected.width,Math.max(.8,height/selected.height));
-    const zoom=locate?Math.max(viewport.zoom,readableZoom)
+    // A new review should show the inputs and destination around the interrupted step
+    // when possible. An explicit request to locate a step still uses the full zoom.
+    const reviewZoom=Math.min(readableZoom,Math.max(.8,width/(selected.width+2*COLUMN_PITCH)));
+    const zoom=review?reviewZoom:locate?Math.max(viewport.zoom,readableZoom)
       :box&&fitZoom>=Math.min(.55,viewport.zoom)?Math.min(viewport.zoom,fitZoom):viewport.zoom;
     const fits=(rect:Rect)=>rect.width*zoom<=width&&rect.height*zoom<=height;
     const combined=box?getCanvasBounds([node,box]):node;
@@ -204,7 +219,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
     const parent=focus.nodeId;
     let second=0;
     const frame=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>{
-      revealRef.current(parent,focus.stepId,!!(focus.openSteps||focus.stepId),focus.keyboard);
+      revealRef.current(parent,focus.stepId,!!(focus.openSteps||focus.stepId),focus.keyboard||focus.center,focus.center);
       if(focus.keyboard){
         const id=focus.stepId?canvasNodeId(focus.stepId,parent):parent;
         const node=element.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
@@ -280,7 +295,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
   }
   function selectNode(id:string,configure=false){
     const node=nodeMap.get(id);
-    if(!node)return;
+    if(!node||node.data.diff==='removed')return;
     if(onInspect&&!configure){
       if(node.data.parent)setReturnParent(node.data.parent);
       onInspect(node.data.spec.id,node.data.parent);
@@ -315,24 +330,25 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
         }}/>
     </div>;
   }
-  const edge=model.find(item=>item.id===selectedEdge);
+  const edge=model.find(item=>item.id===selectedEdge&&item.data?.diff!=='removed');
   // Follow the consumer, never a pending branch or an unconfirmed delivery.
   // nodeMap also contains the individual steps of expanded groups.
   function displayEdge(item:CanvasEdge):CanvasEdge{
-    const {data,source,target}=item;
-    const selected=item.id===selectedEdge;
-    if(running&&data&&!data.problem&&!data.diff&&nodeMap.get(target)?.data.state==='RUNNING'&&
+    const routed=routePreviewEdge(item,nodeMap,rects);
+    const {data,source,target}=routed;
+    const selected=item.id===edge?.id;
+    if(running&&data&&!data.problem&&data.diff!=='removed'&&nodeMap.get(target)?.data.state==='RUNNING'&&
       (data.boundary==='start'||isCompletedNodeStatus(nodeMap.get(source)?.data.state??''))){
-      return {...item,selected,className:item.className+' wire-active',data:{...data,flowing:true}};
+      return {...routed,selected,className:routed.className+' wire-active',data:{...data,flowing:true}};
     }
-    return {...item,selected};
+    return {...routed,selected};
   }
   // Branches share a short segment. Keep moving glyphs above it and prefer
   // the horizontal label when all wires are stationary.
-  const layer=(item:CanvasEdge)=>item.data?.flowing?2:item.data?.boundary?1:
+  const layer=(item:CanvasEdge)=>item.data?.flowing?2:item.data?.boundary?1:item.data?.diff==='removed'?-Infinity:
     -Math.abs((rects.get(item.source)?.y??0)-(rects.get(item.target)?.y??0));
   const wires=model.map(displayEdge).sort((a,b)=>layer(a)-layer(b));
-  const tails=new Set(main.filter(node=>!mainEdges.some(edge=>edge.source===node.id)).map(node=>node.id));
+  const tails=new Set(liveNodes.filter(node=>!liveEdges.some(edge=>edge.source===node.id)).map(node=>node.id));
   return <div ref={element} className="purpose-graph" data-purpose-graph="" data-density={density}
     data-flowing={wires.some(item=>item.data?.flowing)||undefined}
     data-boundary-selection={boundaries?.selected??undefined} onKeyDown={event=>{
@@ -360,7 +376,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
           if(!connection.isValid&&from?.type==='data'&&boundaries?.assign){
             const point='changedTouches'in event?event.changedTouches[0]:event;
             const end=point&&document.elementFromPoint(point.clientX,point.clientY)?.closest('[data-boundary="end"]');
-            const source=deliverySource(from,main);
+            const source=deliverySource(from,liveNodes);
             if(source&&end?.closest('[data-purpose-graph]')===element.current)boundaries.assign(source);
           }
           if(!connection.isValid&&from?.type==='order'){
@@ -383,7 +399,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
           if(selection?.type==='select'&&!nodeMap.get(selection.id)?.selected)selectNode(selection.id);
         }}
         onNodeDragStop={(_,node)=>{
-          if(node.type!=='purposeGraphNode')return;
+          if(node.type!=='purposeGraphNode'||node.data.locked)return;
           const parent=node.data.parent;
           if(parent&&placement[parent]){
             const item=placement[parent];
@@ -407,7 +423,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
           const selection=changes.find(change=>change.type==='select'&&change.selected);
           if(selection?.type==='select')setSelectedEdge(selection.id);
         }}
-        onEdgeClick={(_,item)=>{if(!item.data?.boundary)setSelectedEdge(item.id);}}
+        onEdgeClick={(_,item)=>{if(!item.data?.boundary&&item.data?.diff!=='removed')setSelectedEdge(item.id);}}
         onMoveEnd={(_,position)=>{
           // Clicking a control can also end a zero-distance pan. Keep an untouched view adaptive.
           if (!fittingOnOpen.current && (savedViewport || stable(autoViewport.current)!==stable(position))) {
@@ -431,7 +447,7 @@ function Canvas({graph,layout,selected,readOnly,statuses,running,deliverables,bo
         }} />}
     </div>}
     {!readOnly&&armed&&<div className="purpose-graph-notice" role="status">
-      {armed.type==='data'?(boundaries?.assign&&deliverySource(armed,main)?'选择接收材料的步骤，或点「结束」交付此文件':'请选择接收此结果的材料项'):'请选择接下来要运行的步骤'}
+      {armed.type==='data'?(boundaries?.assign&&deliverySource(armed,liveNodes)?'选择接收材料的步骤，或点「结束」交付此文件':'请选择接收此结果的材料项'):'请选择接下来要运行的步骤'}
       <button type="button" className="purpose-icon-button" aria-label="取消连线" onClick={()=>setArmed(null)}><X size={15}/></button>
     </div>}
     {!readOnly&&edge?.deletable&&<div className="purpose-graph-notice">

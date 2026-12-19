@@ -32,6 +32,9 @@ const guidance:Record<string,Pick<Failure,'message'|'next_step'>>={
   DATA_INPUT_INVALID:{
     message:'表格的格式或列名无法识别。',
     next_step:'检查表头和列名。使用 Excel 时检查第一张工作表，使用 JSON 时检查字段与列名的对应关系。'},
+  TABLE_COLUMN_MISSING:{
+    message:'表格中找不到指定的列。',
+    next_step:'核对来源表头和这一步使用的列名。'},
   DATA_RULES_INVALID:{
     message:'当前筛选、排序或汇总设置与表格中的数据不匹配。',
     next_step:'在「节点配置」中核对列名和数据类型。按金额或数量比较时，检查这一列能否转成数字。'},

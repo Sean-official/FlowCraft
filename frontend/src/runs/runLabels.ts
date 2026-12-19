@@ -8,7 +8,8 @@ import {displayRunStatus} from './failures';
 import {STATUS,type PendingApproval,type Run,type RunReviewKind,type RunSummary} from './types';
 
 const OTHER_TOOL_LABELS:Record<string,string>={'ai.process_content':'AI 内容处理','text.search':'查找正文',
-  'artifact.read_slice':'读取材料片段','browser.archive':'使用备用归档'};
+  'artifact.read_slice':'读取材料片段','browser.archive':'使用备用归档',
+  'browser.pagination':'通过页码继续采集','chart.bar':'改用条形图'};
 
 export function resolveExecutionStep(workflow:PurposeGraph|undefined,trace:PurposeTrace|undefined,id:string) {
   const origin=trace?.steps[id];
@@ -62,7 +63,10 @@ const statusActions:Record<string,string>={PAUSING:'查看当前步骤',PAUSED:'
   INTERRUPTED:'查看恢复选项',NEEDS_REVIEW:'查看调整',UNKNOWN:'查看核对说明',MODEL_UNCONFIRMED:'查看运行结果',MODEL_FAILED:'查看运行结果'};
 
 export function runStatusAction(status:string,review?:RunReviewKind) {
-  return review==='plan_choice'?'选择数据':statusActions[status];
+  if(review==='goal_review')return '查看要求差异';
+  if(review==='chart_choice')return '确认图表类型';
+  if(review==='page_choice')return '确认翻页方式';
+  return review==='column_choice'?'确认列名':review==='plan_choice'?'选择数据':statusActions[status];
 }
 
 export function runHistoryStatus(run:RunSummary) {

@@ -18,6 +18,7 @@ import time
 from typing import Callable, Mapping
 
 from flowcraft.computer.control_query import ITEM_CONTAINERS, in_viewport, scope_complete
+from flowcraft.computer.uia_subtree import ANCESTOR_FIELDS, control_ancestors, read_subtree, request_for
 from flowcraft.execution.failures import tagged
 from flowcraft.computer.diagnostic_stages import failure_point
 from flowcraft.computer.screenshot_surface import ScreenshotAccess
@@ -26,6 +27,7 @@ from flowcraft.computer.window_messages import NativeWindow, WindowBinding, Wind
 from flowcraft.computer.protocol import (Capture, ComputerAction, Control, KEYS, LIST_FOCUS_UNCONFIRMED,
                                       Observation, PreparedAction, VerificationEvidence)
 from flowcraft.computer.session import ObservationChanged
+from flowcraft.computer.shell_dialog import open_dialog_controls
 from flowcraft.records import json_digest as digest
 
 
@@ -59,7 +61,8 @@ ROLES = {50000: 'button', 50002: 'checkbox', 50003: 'combobox', 50004: 'edit',
          50018: 'tab', 50019: 'tabitem', 50020: 'text', 50021: 'toolbar', 50022: 'tooltip',
          50023: 'tree', 50024: 'treeitem', 50025: 'custom', 50026: 'group', 50027: 'thumb',
          50028: 'datagrid', 50029: 'dataitem', 50030: 'document', 50031: 'splitbutton',
-         50032: 'window', 50033: 'pane', 50034: 'header', 50035: 'headeritem', 50036: 'table'}
+         50032: 'window', 50033: 'pane', 50034: 'header', 50035: 'headeritem', 50036: 'table',
+         50037: 'titlebar'}
 CLICK_ROLES = {'button', 'checkbox', 'combobox', 'edit', 'link', 'listitem', 'menuitem',
                'radiobutton', 'scrollbar', 'slider', 'spinner', 'tabitem', 'treeitem',
                'custom', 'dataitem', 'document', 'splitbutton'}
@@ -151,8 +154,87 @@ def _standard_listview(context, hwnd):
     return False
 
 
+class _SnapshotAncestry:
+    """Paths to one verified root, held only during one full UIA enumeration."""
+
+    def __init__(self, provider, root, *, full, parent_request=None):
+        self.provider = provider
+        self.root = root
+        self.full = full
+        self.parent_request = parent_request
+        self.paths = {}
+        self.queries = self.reused = 0
+
+    def resolve(self, element, info):
+        client = self.provider.client
+        current = element
+        parents = []
+        seen = {info['runtime_id']} if info['runtime_id'] else set()
+        while not client.CompareElements(current, self.root):
+            if len(parents) >= 31:
+                raise Conflict('Accessibility ancestry exceeds its bound')
+            walker = client.ControlViewWalker
+            if self.parent_request is None:
+                current = walker.GetParentElement(current)
+            else:
+                # This fetches the live parent, never a parent retained from the initial frame.
+                try:
+                    current = walker.GetParentElementBuildCache(current, self.parent_request)
+                except Exception as error:
+                    if not _unsupported_cache(error):
+                        raise
+                    self.parent_request = None
+                    self.provider.context.check()
+                    self.provider.context.native.check()
+                    current = walker.GetParentElement(current)
+            self.queries += 1
+            if not current:
+                raise Conflict('Accessibility target escaped the owned root')
+            ident = _runtime_id(current)
+            if ident and ident in seen:
+                raise Conflict('Accessibility ancestry has a cycle')
+            if ident:
+                seen.add(ident)
+            # Always observe the direct edge. Only join an already proven suffix
+            # when the live parent and the enumerated UIA element agree.
+            cached = self.paths.get(ident)
+            if cached is not None:
+                previous, suffix = cached
+                if not client.CompareElements(current, previous):
+                    raise Conflict('Accessibility parent identity changed')
+                if len(parents) + len(suffix) > 31:
+                    raise Conflict('Accessibility ancestry exceeds its bound')
+                if any(row['runtime_id'] in seen for row in suffix[1:]):
+                    raise Conflict('Accessibility ancestry has a cycle')
+                parents.extend(suffix)
+                self.reused += len(suffix) - 1
+                break
+            parents.append(self.provider._attrs(current, cached=True) if self.parent_request is not None
+                           else self.provider._attrs(current))
+
+        # An incomplete ID chain is still observable, but not a reusable proof.
+        # The path holds the original info so later sensitivity flags are retained.
+        if self.full and info['runtime_id']:
+            path = (info, *parents)
+            if all(row['runtime_id'] and row['pid'] == self.provider.context.binding.pid for row in path):
+                self.paths[info['runtime_id']] = element, path
+        return ([{key: parent.get(key) for key in ANCESTOR_FIELDS} for parent in parents],
+                any(parent.get('sensitive') for parent in parents))
+
+
+def _unsupported_cache(error):
+    return isinstance(error, (AttributeError, NotImplementedError)) or type(error).__name__ == 'COMError'
+
+
 class _UIAProvider:
     """Bounded root-subtree observation; never UIA's global desktop root."""
+    _FRAME_PROPERTIES = (
+        'BoundingRectangle', 'ControlType', 'Name', 'AutomationId', 'ClassName', 'FrameworkId',
+        'ProcessId', 'NativeWindowHandle', 'IsEnabled', 'HasKeyboardFocus', 'IsOffscreen',
+        'IsKeyboardFocusable',
+    )
+    _FRAME_PATTERNS = ('Value', 'Text', 'Scroll', 'SelectionItem', 'Invoke', 'Toggle', 'ExpandCollapse', 'GridItem')
+
     def __init__(self, context):
         import comtypes
         import comtypes.client
@@ -180,11 +262,19 @@ class _UIAProvider:
         self.scope_complete = False
         self.readback.update(status='incomplete', stage=stage, missing=self.readback['missing'] + 1)
 
-    def _observe_read(self, stage, operation):
+    def _check_window(self):
+        # NativeWindow.check calls its scope guard before checking ownership.
+        # Other hosts can supply independent checks, both of which must run.
+        native = self.context.native
+        if type(native) is not NativeWindow or native.check_run is not self.context.check:
+            self.context.check()
+        native.check()
+
+    def _observe_read(self, stage, operation, *, checked=False):
         """Retry read-only provider calls inside the same checked window. Never retry input."""
         for attempt in range(2):
-            self.context.check()
-            self.context.native.check()
+            if attempt or not checked:
+                self._check_window()
             try:
                 return operation()
             except Exception as error:
@@ -198,7 +288,82 @@ class _UIAProvider:
                 self.readback['retries'] += 1
                 time.sleep(.05)
 
-    def _pattern(self, element, name):
+    def _subtree(self, root):
+        """Prefer a single native snapshot. Unsupported providers retain the verified walker."""
+        self.readback.pop('cached_subtree', None)
+        self.readback.pop('cached_tree_nodes', None)
+
+        def check():
+            self.context.check()
+            self.context.native.check()
+
+        try:
+            tree = read_subtree(self.client, self.module, root, self._FRAME_PROPERTIES,
+                                self._FRAME_PATTERNS, check)
+        except Exception as error:
+            if not _unsupported_cache(error):
+                raise
+            tree = None
+        check()
+        if not tree or len(tree) == 1:
+            return None
+        cached_root = tree[0].element
+        if (cached_root.CachedNativeWindowHandle != self.context.binding.hwnd
+                or cached_root.CachedProcessId != self.context.binding.pid):
+            raise Conflict('Cached accessibility root belongs to another window')
+        self.readback.update(batched_properties=True, cached_subtree=True)
+        return tree
+
+    def _refresh_element(self, element):
+        """Re-query exactly this target and its current parents. Never re-enumerate siblings."""
+        try:
+            request = request_for(self.client, self.module, self._FRAME_PROPERTIES, self._FRAME_PATTERNS)
+            parent_request = request_for(self.client, self.module, self._FRAME_PROPERTIES)
+            updated = element.BuildUpdatedCache(request)
+        except Exception as error:
+            if not _unsupported_cache(error):
+                raise
+            return element, None
+        if not updated or not self.client.CompareElements(updated, element):
+            raise Conflict('Live accessibility target changed while rebinding')
+        return updated, parent_request
+
+    def _descendants(self, root):
+        """Batch metadata for this observation only. Keep full elements for live dispatch checks."""
+        condition = self.client.CreateTrueCondition()
+        try:
+            request = self.client.CreateCacheRequest()
+            request.TreeScope = self.module.TreeScope_Element
+            for name in self._FRAME_PROPERTIES:
+                request.AddProperty(getattr(self.module, 'UIA_' + name + 'PropertyId'))
+            for name in self._FRAME_PATTERNS:
+                request.AddProperty(getattr(self.module, 'UIA_Is' + name + 'PatternAvailablePropertyId'))
+            found = root.FindAllBuildCache(4, condition, request)
+        except Exception as error:
+            if not isinstance(error, OSError) and not _unsupported_cache(error):
+                raise
+        else:
+            if found:
+                self.readback['batched_properties'] = True
+                return found
+        # Older providers may expose only FindAll. Recheck the owned window before falling back.
+        self.context.check()
+        self.context.native.check()
+        self.readback['batched_properties'] = False
+        return root.FindAll(4, condition)
+
+    def _pattern(self, element, name, *, cached=False):
+        if cached and name in self._FRAME_PATTERNS:
+            # A missing/unsupported cache entry is not evidence that a pattern is unavailable.
+            flag = getattr(self.module, 'UIA_Is' + name + 'PatternAvailablePropertyId')
+            if self._optional(lambda: element.GetCachedPropertyValue(flag)) is False:
+                return None
+            if self.readback.get('cached_subtree'):
+                pattern = self._optional(lambda: element.GetCachedPattern(
+                    getattr(self.module, 'UIA_' + name + 'PatternId')).QueryInterface(
+                        getattr(self.module, 'IUIAutomation' + name + 'Pattern')))
+                if pattern is not None:
+                    return pattern
         try:
             return element.GetCurrentPattern(getattr(self.module, 'UIA_' + name + 'PatternId')).QueryInterface(
                 getattr(self.module, 'IUIAutomation' + name + 'Pattern'))
@@ -210,23 +375,33 @@ class _UIAProvider:
         except Exception:return default
 
     @staticmethod
-    def _attrs(element):
-        rectangle = element.CurrentBoundingRectangle
+    def _attrs(element, *, cached=False):
+        def prop(name):
+            if cached:
+                try:
+                    return getattr(element, 'Cached' + name)
+                except Exception:
+                    pass
+            return getattr(element, 'Current' + name)
+
+        rectangle = prop('BoundingRectangle')
+        # Always check masking live, even when structural metadata was batched.
         password = element.CurrentIsPassword
         if password is None:
             raise ValueError('UIA sensitivity is unknown')
-        return {'runtime_id': _runtime_id(element), 'role_id': int(element.CurrentControlType),
-                'role': ROLES.get(int(element.CurrentControlType), 'custom'),
-                'name': str(element.CurrentName or '')[:200],
-                'automation_id': str(element.CurrentAutomationId or '')[:256],
-                'class_name': str(element.CurrentClassName or '')[:128],
-                'framework': str(element.CurrentFrameworkId or '')[:80],
-                'pid': int(element.CurrentProcessId), 'hwnd': int(element.CurrentNativeWindowHandle or 0),
+        role_id = int(prop('ControlType'))
+        return {'runtime_id': _runtime_id(element), 'role_id': role_id,
+                'role': ROLES.get(role_id, 'custom'),
+                'name': str(prop('Name') or '')[:200],
+                'automation_id': str(prop('AutomationId') or '')[:256],
+                'class_name': str(prop('ClassName') or '')[:128],
+                'framework': str(prop('FrameworkId') or '')[:80],
+                'pid': int(prop('ProcessId')), 'hwnd': int(prop('NativeWindowHandle') or 0),
                 'screen_rect': (int(rectangle.left), int(rectangle.top),
                                 int(rectangle.right - rectangle.left), int(rectangle.bottom - rectangle.top)),
-                'enabled': bool(element.CurrentIsEnabled), 'focused': bool(element.CurrentHasKeyboardFocus),
-                'offscreen': bool(element.CurrentIsOffscreen),
-                'keyboard_focusable': bool(element.CurrentIsKeyboardFocusable),
+                'enabled': bool(prop('IsEnabled')), 'focused': bool(prop('HasKeyboardFocus')),
+                'offscreen': bool(prop('IsOffscreen')),
+                'keyboard_focusable': bool(prop('IsKeyboardFocusable')),
                 'sensitive': bool(password)}
 
     def _selection(self, pattern, value, class_name):
@@ -248,6 +423,21 @@ class _UIAProvider:
         except Exception:
             return None
 
+    @staticmethod
+    def _grid_state(pattern, cached):
+        if pattern is None:
+            return None, None
+        if cached:
+            try:
+                pos = int(pattern.CachedRow), int(pattern.CachedColumn)
+                owner = _runtime_id(pattern.CachedContainingGrid)
+                if owner and min(pos) >= 0:
+                    return pos, owner
+            except Exception:
+                pass
+        return (_UIAProvider._optional(lambda: (int(pattern.CurrentRow), int(pattern.CurrentColumn))),
+                _UIAProvider._optional(lambda: _runtime_id(pattern.CurrentContainingGrid)))
+
     def snapshot(self, element=None):
         context = self.context
         full = element is None
@@ -261,11 +451,16 @@ class _UIAProvider:
             if self.scope_complete:
                 self._missing('root')
             return []
-        root_id = _runtime_id(root)
         root_class = self._observe_read('root_class', lambda: str(root.CurrentClassName or '')[:128]) or ''
-        if full:
+        tree = self._subtree(root) if full else None
+        parent_request = None
+        if tree:
+            elements = [node.element for node in tree]
+            tree_infos = [None] * len(tree)
+            length = len(tree) - 1
+        elif full:
             elements = [root]
-            found = self._observe_read('descendants', lambda: root.FindAll(4, self.client.CreateTrueCondition()))
+            found = self._observe_read('descendants', lambda: self._descendants(root))
             length = self._observe_read('length', lambda: found.Length) if found else None
             if length is not None and length > 2200:
                 raise Unsupported('Owned accessibility tree exceeds the observation bound')
@@ -278,42 +473,29 @@ class _UIAProvider:
         else:
             # Refresh only this captured COM element. Its complete ancestry,
             # root binding, patterns and state still pass the checks below.
-            elements = [element]
+            updated, parent_request = self._refresh_element(element)
+            elements = [updated]
         rows = []
-        ancestors_cache = {}  # One snapshot only; live target refresh starts fresh.
-        for element in elements:
-            context.check(); context.native.check()
+        ancestry = _SnapshotAncestry(self, root, full=full, parent_request=parent_request)
+        for index, element in enumerate(elements):
+            self._check_window()
             try:
-                info = self._observe_read('properties', lambda: self._attrs(element))
+                cached = (tree is not None or parent_request is not None
+                          or full and element is not root and self.readback.get('batched_properties') is True)
+                info = self._observe_read('properties', lambda: self._attrs(element, cached=cached), checked=True)
                 if info is None:
                     continue
                 self.sensitive_observed |= info['sensitive']
-                if info['runtime_id']: ancestors_cache[tuple(info['runtime_id'])] = info
                 if info['hwnd']: context.native.check(info['hwnd'])
-                ancestors = []
-                sensitive_ancestor = False
-                current = element
-                for _ in range(32):
-                    if self.client.CompareElements(current, root): break
-                    current = self.client.ControlViewWalker.GetParentElement(current)
-                    if not current: raise Conflict('Accessibility target escaped the owned root')
-                    parent_id = _runtime_id(current)
-                    parent = ancestors_cache.get(parent_id)
-                    if parent is None:
-                        parent = self._attrs(current)
-                        if parent_id: ancestors_cache[parent_id] = parent
-                    sensitive_ancestor |= bool(parent.get('sensitive'))
-                    ancestors.append({key: parent.get(key) for key in ('runtime_id', 'role', 'name', 'automation_id',
-                        'class_name', 'framework', 'hwnd', 'pid', 'screen_rect', 'offscreen')})
+                if tree:
+                    ancestors, sensitive_ancestor = control_ancestors(tree, tree_infos, index, info)
                 else:
-                    raise Conflict('Accessibility ancestry exceeds its bound')
-                if current is not root and root_id and not any(tuple(a['runtime_id']) == root_id for a in ancestors):
-                    if not self.client.CompareElements(current, root): raise Conflict('Accessibility ancestry differs')
-                value_pattern = self._pattern(element, 'Value')
-                text_pattern = self._pattern(element, 'Text')
-                scroll_pattern = self._pattern(element, 'Scroll')
-                selection_pattern = self._pattern(element, 'SelectionItem')
-                invoke_pattern = self._pattern(element, 'Invoke')
+                    ancestors, sensitive_ancestor = ancestry.resolve(element, info)
+                value_pattern = self._pattern(element, 'Value', cached=cached)
+                text_pattern = self._pattern(element, 'Text', cached=cached)
+                scroll_pattern = self._pattern(element, 'Scroll', cached=cached)
+                selection_pattern = self._pattern(element, 'SelectionItem', cached=cached)
+                invoke_pattern = self._pattern(element, 'Invoke', cached=cached)
                 property_candidate = (info['role'] in {'custom', 'dataitem'} and bool(info['name'])
                                       and any(a['role'] == 'table' and a.get('hwnd') for a in ancestors))
                 legacy_pattern = (self._pattern(element, 'LegacyIAccessible')
@@ -328,8 +510,8 @@ class _UIAProvider:
                         info['offscreen'] |= bool(property_state & 0x18000)
                         info['enabled'] &= not bool(property_state & 1)
                         self.sensitive_observed |= info['sensitive']
-                toggle_pattern = self._pattern(element, 'Toggle')
-                expand_pattern = self._pattern(element, 'ExpandCollapse')
+                toggle_pattern = self._pattern(element, 'Toggle', cached=cached)
+                expand_pattern = self._pattern(element, 'ExpandCollapse', cached=cached)
                 if info.get('role_id') == 50015 and not info['sensitive'] and not sensitive_ancestor:
                     # UIA Slider. Keep this host-only number with the observation:
                     # querying a retained COM pattern later reads the *current* value.
@@ -338,7 +520,8 @@ class _UIAProvider:
                         number = self._optional(lambda: float(range_pattern.CurrentValue))
                         if number is not None and math.isfinite(number):
                             info['range_value'] = number
-                grid_item = self._pattern(element, 'GridItem')
+                grid_item = self._pattern(element, 'GridItem', cached=cached)
+                grid_position, grid_id = self._grid_state(grid_item, tree is not None or parent_request is not None)
                 value = None
                 if not info['sensitive']:
                     if property_state is not None:
@@ -348,10 +531,7 @@ class _UIAProvider:
                         value = self._optional(lambda:_normal_text(text_pattern.DocumentRange.GetText(2049), info['class_name']))
                     if value is not None and len(value) > 2048: value = None
                 info.update(ancestors=ancestors, value=value, root_class=root_class, sensitive_ancestor=sensitive_ancestor,
-                    grid_position=self._optional(lambda:(int(grid_item.CurrentRow),int(grid_item.CurrentColumn)))
-                        if grid_item is not None else None,
-                    grid_id=self._optional(lambda:_runtime_id(grid_item.CurrentContainingGrid))
-                        if grid_item is not None else None,
+                    grid_position=grid_position, grid_id=grid_id,
                     selection=self._selection(text_pattern, value, info['class_name'])
                         if info['role'] in {'edit','document'} else None,
                     selected=self._optional(lambda:bool(selection_pattern.CurrentIsSelected)) if selection_pattern is not None else None,
@@ -369,6 +549,13 @@ class _UIAProvider:
                         if scroll_pattern is not None else None,
                     scrollable=self._optional(lambda:(bool(scroll_pattern.CurrentHorizontallyScrollable), bool(scroll_pattern.CurrentVerticallyScrollable)),(False,False))
                         if scroll_pattern is not None else (False, False))
+                if tree:
+                    tree_infos[index] = info
+                    # Raw-only layout nodes are needed for sensitivity, namespace and
+                    # duplicate checks, but are not UIA control-view action targets.
+                    if index and not tree[index].in_control_view:
+                        rows.append({'info': info, 'raw_only': True})
+                        continue
                 rows.append({'info': info, 'element': element, 'value_pattern': value_pattern,
                              'text_pattern': text_pattern, 'scroll_pattern': scroll_pattern,
                              'selection_pattern': selection_pattern, 'invoke_pattern': invoke_pattern,
@@ -381,6 +568,10 @@ class _UIAProvider:
                 if type(error).__name__ == 'COMError' and type(getattr(error, 'hresult', None)) is int:
                     self.readback['hresult'] = f'0x{(error.hresult & 0xffffffff):08X}'
                 continue
+        if full:
+            self.readback.update(parent_queries=ancestry.queries, parent_hops_reused=ancestry.reused)
+            if tree:
+                self.readback['cached_tree_nodes'] = len(tree)
         if full and not length and self.scope_complete:
             extra = None
             if len(rows) == 1 and rows[0]['info']['role'] == 'menu':
@@ -514,7 +705,7 @@ class GenericNativeBackend:
         self.closed = False
         self.cleanup = None
         self.last_context = None
-        self._uia_providers = []
+        self._uia_provider = None
         self._uia_rows = []
         self._uia_scope = None
 
@@ -541,6 +732,17 @@ class GenericNativeBackend:
             self.last_context.check_owner()
         else:
             self._context()
+
+    def can_reuse_frame(self, capture):
+        """Check the active owned window without another full UIA enumeration."""
+        private = self._private(capture)
+        if (private.get('sensitive_observed') or private.get('private_shell_namespace')
+                or private.get('screenshot_only') or private.get('local_visual_reader')):
+            return False
+        context = self._context()
+        if asdict(context.binding) != capture.binding or context.scope != capture.scope:
+            raise ObservationChanged('Window changed before the observed state could be reused')
+        return tuple(context.native.geometry()) == capture.geometry and context.native.dpi() == capture.dpi
 
     @staticmethod
     def _family(info):
@@ -623,29 +825,51 @@ class GenericNativeBackend:
                 break
         return None, None
 
+    def _frame_provider(self, context):
+        """Keep one UIA client for the owned window. No elements survive a new frame."""
+        scope = (context.scope, context.binding)
+        provider = self._uia_provider
+        if (provider is not None and self._uia_scope == scope
+                and provider.client is not None and provider.scope_complete):
+            self._release_rows()
+            provider.context = context
+            provider._begin_read()
+            provider.readback['client_reused'] = True
+            return provider
+        self._release_uia()
+        provider = self.uia_factory(context)
+        if isinstance(provider, _UIAProvider):
+            self._uia_provider = provider
+            self._uia_scope = scope
+        return provider
+
     def _read(self, context, *, provider=None, rows=None):
         geometry = tuple(context.native.geometry())
         if len(geometry) != 4 or geometry[2] <= geometry[0] or geometry[3] <= geometry[1]:
             raise Conflict('Native window geometry is invalid')
-        scope = (context.scope, context.binding)
-        if self._uia_scope is not None and self._uia_scope != scope:
-            self._release_uia()
-        self._uia_scope = scope
-        if provider is None: provider = self.uia_factory(context)
-        if isinstance(provider, _UIAProvider): self._uia_providers.append(provider)
         full = rows is None
-        if full: rows = provider.snapshot()
+        if full:
+            provider = self._frame_provider(context)
+            try:
+                rows = provider.snapshot()
+            except Exception:
+                self._release_uia()
+                raise
         entries = {}; controls = []; root_info = {}; drag_geometry = {}
         list_contents = {}; focus = {}; listview = {}
+        state_target_counts = Counter()
         for row in rows:
             info = copy.deepcopy(row['info'])
             if info.get('hwnd') == context.binding.hwnd and not info.get('ancestors'): root_info = info
             identity = self._identity(context, info); bounds = self._bounds(info, geometry)
             container_id, container = self._container(context, info, geometry)
             role = info.get('role')
+            if full and role in {'button', 'checkbox', 'treeitem'}:
+                # Disabled, raw and offscreen duplicates also make a local proposal ambiguous.
+                state_target_counts[role, info.get('name', '')] += 1
             if full and role == 'listitem' and container_id is not None:
                 list_contents.setdefault(container_id, Counter())[info.get('name', '')] += 1
-            if identity is None or bounds is None: continue
+            if row.get('raw_only') or identity is None or bounds is None: continue
             id = 'c_' + identity[:40]
             if id in entries: raise Conflict('Owned accessibility identities are ambiguous')
             if full and role == 'list':list_contents.setdefault(id, Counter())
@@ -775,9 +999,15 @@ class GenericNativeBackend:
                 caret_at_line_end=caret_at_line_end, container_id=container_id, intents=tuple(intents),
                 text_selection=text_selection)
             entries[id] = {**row, 'info': info, 'control': control, 'edit_state': edit_state}
+            if full and role == 'button' and 'invoke' in intents and info.get('runtime_id'):
+                # Private proof for a *new* proposal after layout movement. The
+                # original signature (including position) still gates dispatch.
+                entries[id]['button_identity'] = digest({**conditions, 'bounds': None,
+                                                         'pid': info.get('pid'), 'hwnd': info.get('hwnd')})
             # Clear these shared dictionaries in-place at close, including
             # target refreshes still referenced by a prepared action/traceback.
-            self._uia_rows.extend((row, entries[id]))
+            if isinstance(provider, _UIAProvider):
+                self._uia_rows.extend((row, entries[id]))
             controls.append(control)
         # Prioritize the current interaction surface over static text/decoration.
         # Opaque identities/signatures do not depend on sibling order or metrics.
@@ -801,7 +1031,8 @@ class GenericNativeBackend:
                          or root_info.get('class_name') == '#32770'
                          and ({'FileNameControlHost', 'FileTypeControlHost'} <= ids
                               or bool(classes & {'shelldll_defview', 'explorerbrowsercontrol'})))
-            root_info = {**root_info, 'list_contents': list_contents, 'private_shell_namespace': namespace}
+            root_info = {**root_info, 'list_contents': list_contents, 'state_target_counts': state_target_counts,
+                         'private_shell_namespace': namespace}
         entries = {control.id: entries[control.id] for control in controls}
         if truncated: root_info = {**root_info, 'controls_truncated': truncated}
         context.check(); context.native.check()
@@ -868,9 +1099,13 @@ class GenericNativeBackend:
         if reader is None and not screenshot_only:
             geometry, provider, entries, controls, root_info = self._read(context)
         else:
+            self._release_uia()
             geometry, provider, entries, controls, root_info = before, None, {}, (), {}
         if geometry != before or context.native.dpi() != dpi:
             raise Conflict('Native geometry changed while waiting for window pixels')
+        read_menu = getattr(context.native, 'file_open_menu', None)
+        menu = read_menu() if (reader is None and not shell and not root_info.get('private_shell_namespace')
+                               and callable(read_menu)) else None
         image = context.native.pixels(method)
         context.check(); context.native.check()
         if (geometry != before or tuple(context.native.geometry()) != geometry or context.native.dpi() != dpi
@@ -880,18 +1115,42 @@ class GenericNativeBackend:
         png = output.getvalue()
         if access is not None and shell != is_shell():
             raise Conflict('The local file-dialog boundary changed during capture')
+        # Some native pickers use only the application's name in the title bar.
+        named_dialog = getattr(context.native, 'application_named_dialog', None)
+        application_caption = bool(shell and root_info.get('class_name') == '#32770'
+                                   and root_info.get('hwnd') == context.binding.hwnd and callable(named_dialog)
+                                   and named_dialog(root_info.get('name')))
         if reader is not None:
             controls = reader.controls(png, context.scope, context.check)
             context.check(); context.native.check()
             if tuple(context.native.geometry()) != before or context.native.dpi() != dpi:
                 raise Conflict('Local visual observation changed geometry')
+        file_open_target = None
+        if menu is not None:
+            if (read_menu() != menu or tuple(context.native.geometry()) != geometry
+                    or context.native.dpi() != dpi):
+                raise Conflict('Native file menu changed while observing the window')
+            x, y, width, height = menu.bounds
+            bounds = (x - geometry[0], y - geometry[1], width, height)
+            if (bounds[0] >= 0 and bounds[1] >= 0 and width > 0 and height > 0
+                    and bounds[0] + width <= image.width and bounds[1] + height <= image.height
+                    and not getattr(provider, 'sensitive_observed', False) and len(controls) < 512):
+                # Bounds locate the File menu in the frame. Only the explicit open
+                # operation can address this semantic target (no pixel hit route).
+                identity = 'file_open_' + digest((context.scope, context.binding.hwnd))[:32]
+                file_open_target = Control(identity, 'menuitem', 'File > ' + menu.label, bounds,
+                    capabilities=('open',), intents=('open',), signature=digest(asdict(menu)))
+                controls = (*controls, file_open_target)
         return Capture(png, image.width, image.height, context.scope, asdict(context.binding), controls,
             geometry, {'backend_token': self.token, 'context': context, 'provider': provider, 'entries': entries,
                        'root_info': root_info, 'host_metadata': context.metadata,
                        'private_shell_namespace': bool(root_info.get('private_shell_namespace')) or shell,
+                       'application_caption_verified': application_caption,
                        'scope_complete': reader is None and not screenshot_only and getattr(provider, 'scope_complete', True),
                        'screenshot_only': screenshot_only, 'screenshot_access': access,
                        'local_visual_reader': reader,
+                       'file_open_menu': menu if file_open_target is not None else None,
+                       'file_open_target': file_open_target,
                        'uia_readback': dict(getattr(provider, 'readback', {})),
                        'sensitive_observed': getattr(provider, 'sensitive_observed', False)}, dpi=dpi,
             render_method=method)
@@ -934,12 +1193,70 @@ class GenericNativeBackend:
             raise changed('Observed control preconditions changed before the action')
         return context, provider, entry
 
+    def unchanged_wait_target(self, capture, target):
+        """A negative polling hint only. Never a frame, input precondition or success."""
+        private = self._private(capture)
+        provider = private.get('provider')
+        row = private['entries'].get(target.id)
+        if (provider is None or provider is not self._uia_provider or not provider.scope_complete
+                or not scope_complete(capture) or private.get('private_shell_namespace')
+                or private.get('sensitive_observed') or provider.sensitive_observed
+                or target.sensitive or not target.signature or not row or row.get('element') is None
+                or not row['info'].get('runtime_id') or row['info'].get('sensitive_ancestor')):
+            return False
+        start = len(self._uia_rows)
+        try:
+            _, _, current = self._live(capture, target, preparing=True)
+            return (provider.scope_complete and not provider.sensitive_observed
+                    and not current['info'].get('sensitive_ancestor') and current['control'] == target)
+        except (Conflict, Unsupported):
+            # A vanished element or a popup needs a complete fresh observation.
+            return False
+        finally:
+            self._release_rows(start)
+
     def _after(self, before, after):
         self._private(after)
         owner = ('pid', 'created', 'desktop')
         # A host supplier may select a newly opened/closed owned dialog. That
         # changes scope/HWND, while the process and private Desktop stay bound.
         return all(after.binding.get(key) == before.binding.get(key) for key in owner)
+
+    def _prepare_file_open(self, action, capture, private):
+        target, menu = private['file_open_target'], private['file_open_menu']
+        if action.action != 'open' or menu is None:
+            raise Unsupported('The file menu target offers only the observed open action')
+
+        def rebind():
+            context = self._context()
+            if (asdict(context.binding) != capture.binding or context.scope != capture.scope
+                    or context.screenshot_access is not private.get('screenshot_access')
+                    or tuple(context.native.geometry()) != capture.geometry or context.native.dpi() != capture.dpi
+                    or context.native.file_open_menu() != menu):
+                raise ObservationChanged('Observed file menu changed before dispatch')
+            return context
+
+        rebind()  # Preparation and approval never send input.
+
+        def perform():
+            context = rebind()
+            context.native.post_file_open_menu(menu)
+
+        def verify(after):
+            if (not self._after(capture, after) or after.scope == capture.scope
+                    or after.binding['hwnd'] == capture.binding['hwnd']
+                    or after.private.get('screenshot_access') is not private.get('screenshot_access')
+                    or not open_dialog_controls(after)):
+                return False
+            context = self._context()
+            if (asdict(context.binding) == after.binding and context.scope == after.scope
+                    and capture.binding['hwnd'] in context.native.popup_owners()):
+                return VerificationEvidence.OPEN_DIALOG
+            return False
+
+        return PreparedAction('native_file_open_menu', 'unknown', target, perform, verify,
+            {'driver': 'owned_native', 'method': 'native_file_open', 'target_id': target.id,
+             'menu_digest': target.signature})
 
     @staticmethod
     def _image_point(control, point):
@@ -1307,6 +1624,8 @@ class GenericNativeBackend:
         capture = observation.capture; private = self._private(capture)
         prepared_context = self._context()
         if action.frame_id != observation.frame_id: raise Conflict('Action belongs to another frame')
+        if (target := private.get('file_open_target')) is not None and action.target == target.id:
+            return self._prepare_file_open(action, capture, private)
         if private.get('screenshot_only'):
             access = private.get('screenshot_access')
             if access is None or access is not prepared_context.screenshot_access:
@@ -1635,15 +1954,19 @@ class GenericNativeBackend:
                 'PostMessage WM_KEYDOWN/WM_KEYUP' if target.grid_position is not None else 'SendMessage WM_KEYDOWN/WM_KEYUP', 'key': action.key,
                                             'keyup_only_while_target_survives': True})
 
-    def _release_uia(self):
-        # Public controls/metadata survive; only live owner-thread interfaces end.
-        for row in self._uia_rows:
+    def _release_rows(self, start=0):
+        # Keep historical metadata, not COM references into a superseded frame.
+        for row in self._uia_rows[start:]:
             for key in ('element', 'value_pattern', 'text_pattern', 'scroll_pattern',
                         'selection_pattern', 'invoke_pattern', 'legacy_pattern'):
                 row.pop(key, None)
-        self._uia_rows.clear()
-        for provider in self._uia_providers: provider.close()
-        self._uia_providers.clear()
+        del self._uia_rows[start:]
+
+    def _release_uia(self):
+        self._release_rows()
+        if self._uia_provider is not None:
+            self._uia_provider.close()
+            self._uia_provider = None
         self._uia_scope = None
 
     def close(self):

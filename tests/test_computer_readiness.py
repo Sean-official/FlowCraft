@@ -1,13 +1,14 @@
 """Exercise the real ledger, visual agent and scripted controls without a model or personal app."""
 from dataclasses import replace
 from io import BytesIO
+import json
 from types import SimpleNamespace
 
 from PIL import Image
 import pytest
 
 from flowcraft.computer import agent, task as task_module
-from flowcraft.computer.artifact_task import VisualArtifactTask, run_visual_artifact
+from flowcraft.computer.artifact_task import InterfaceCheck, VisualArtifactTask, run_visual_artifact
 from flowcraft.computer.protocol import Capture, ComputerAction, Control, PreparedAction
 from flowcraft.computer.session import ComputerSession
 from flowcraft.computer.task import Target, TaskExpectation, expectation_result, run_background_task
@@ -63,6 +64,166 @@ def session(tmp_path):
         yield active
     finally:
         active.close()
+
+
+@pytest.mark.parametrize('already_done', [True, False])
+def test_visual_terminal_does_not_save_a_document(session, monkeypatch, already_done):
+    from flowcraft.workflows.nodes.computer_artifact import _confirmed_interface
+
+    done = frame(LEFT, replace(ROW, selected=True))
+    idle = frame(LEFT, ROW)
+    session.backend.frames = [done] if already_done else [idle, idle, idle, done]
+
+    class Decisions:
+        def __init__(self, *args, **kwargs):
+            assert kwargs.get('staged_output') is None
+
+        def decide(self, session, observation, goal, history, *, step):
+            assert 'Save the result' not in goal and '周报' in goal
+            assert step == 1
+            return ComputerAction(action='click', frame_id=observation.frame_id, target='a')
+
+    monkeypatch.setattr(agent, 'ComputerDecider', Decisions)
+    task = VisualArtifactTask(goal='选择周报', model='fixture',
+                              interface_check=InterfaceCheck(label='周报', state='selected'))
+    exchange = {'application': {'allow_synthetic_frames': True}, 'readback_only': True}
+    host = SimpleNamespace(synthetic=True, artifact_ready=None)
+    terminal = run_visual_artifact(session, host, session.directory, exchange, task, lambda: None, gateway=object())
+    assert terminal['state'] == 'SUCCEEDED', terminal
+    assert session.backend.dispatched == ([] if already_done else ['a'])
+    receipt = dict(state='SUCCEEDED', artifact_state='PASSED', cleanup={'confirmed': True},
+                   desktop_released=True, worker_released=True, task=terminal,
+                   session_ledger={'verified_count': len(session.backend.dispatched)})
+    assert _confirmed_interface(receipt, task)
+    assert not _confirmed_interface({**receipt, 'desktop_released': False}, task)
+    assert not _confirmed_interface({**receipt, 'session_ledger': {'verified_count': 99}}, task)
+    assert not _confirmed_interface({**receipt, 'task': {**terminal, 'latest_frame_id': 'other'}}, task)
+    terminal['checks'][0]['target_digest'] = '0' * 64
+    assert not _confirmed_interface(receipt, task)
+
+
+def test_terminal_target_can_disambiguate_a_list_entry_and_its_edit_child():
+    from flowcraft.computer.task import terminal_checks
+    selected = replace(ROW, selected=True)
+    observation = SimpleNamespace(frame_id='test', capture=frame(LEFT, selected, replace(ROW, id='edit', role='edit')))
+    def passes(**options):
+        check = InterfaceCheck(label='周报',state='present', **options)
+        return terminal_checks(observation, [check.expectation()])[0]['passed']
+    assert not passes()
+    assert passes(role='listitem')
+    observation.capture = frame(LEFT, selected, OTHER)
+    assert not passes(role='listitem')
+
+
+@pytest.mark.parametrize('recover', [True,False])
+def test_first_decision_render_can_settle_but_retries_are_bounded(session, monkeypatch, recover):
+    from flowcraft.computer.window_messages import WindowRenderUnavailable
+
+    attempts = []
+    def render():
+        attempts.append(True)
+        if not recover or len(attempts) < 3:
+            raise WindowRenderUnavailable('printwindow_full', 'no_usable_render')
+        return frame(LEFT, ROW)
+
+    monkeypatch.setattr(session.backend,'capture',render)
+    result = agent.run_computer_agent(session, None, '检查列表', lambda obs: True)
+    assert result['state'] == ('SUCCEEDED' if recover else 'CONFLICT')
+    assert len(attempts)==3 and not session.backend.dispatched
+
+
+def test_render_failure_after_input_never_restarts_decision_loop(session, monkeypatch):
+    from flowcraft.computer.window_messages import WindowRenderUnavailable
+    def render():
+        if session.backend.dispatched:
+            raise WindowRenderUnavailable('printwindow_full','no_usable_render')
+        return frame(LEFT, ROW)
+    class Choose:
+        def decide(self, session, observation, goal, history, *, step):
+            return ComputerAction(action='click',frame_id=observation.frame_id,target='a')
+
+    monkeypatch.setattr(session.backend,'capture',render)
+    result = agent.run_computer_agent(session,Choose(),'选择列表',lambda obs: False)
+    assert result['state']=='UNKNOWN'
+    assert session.backend.dispatched==['a']
+
+
+@pytest.mark.parametrize('corrected', [True,False])
+def test_premature_finish_gets_one_fresh_decision_without_redispatch(session, monkeypatch, corrected):
+    from flowcraft.computer.artifact_task import _InterfaceVerifier
+    from flowcraft.execution.control import RunOptions,Budget,RuntimeControl
+
+    (session.directory/'budget-test').mkdir()
+    session.control = RuntimeControl(session.directory/'budget-test', RunOptions(
+        budget=Budget(max_model_calls=3,max_tokens=100000)))
+    idle = frame(LEFT, ROW)
+    done = frame(LEFT,replace(ROW,selected=True))
+    monkeypatch.setattr(session.backend,'capture',lambda: done if session.backend.dispatched else idle)
+    monkeypatch.setattr(_InterfaceVerifier,'on_finish',lambda self,obs:self(obs))
+    prompts=[]
+    class LocalGateway:
+        def complete_json(self,prompt,*,schema,**_):
+            data=json.loads(prompt)
+            prompts.append(data)
+            reply=dict.fromkeys(schema['required'])
+            reply.update(action='finish',frame_id=data['observation']['frame_id'])
+            if corrected and len(prompts)==2:
+                reply.update(action='click',target='a')
+            return reply, {'usage':{'input_tokens':10,'output_tokens':5,'total_tokens':15}}
+
+    task=VisualArtifactTask(goal='选择周报',model='fixture',interface_check=InterfaceCheck(label='周报',state='selected'))
+    result=run_visual_artifact(session,SimpleNamespace(synthetic=True,artifact_ready=None),session.directory,
+        {'application':{'allow_synthetic_frames':True},'readback_only':True},task,lambda:None,gateway=LocalGateway())
+    assert result['state']==('SUCCEEDED' if corrected else 'CONFLICT'),result
+    assert len(prompts)==2
+    assert prompts[0]['observation']['frame_id'] != prompts[1]['observation']['frame_id']
+    assert prompts[1]['route_feedback'][0]['status']=='condition_not_met'
+    assert session.backend.dispatched==(['a'] if corrected else [])
+    assert result['verified_actions']==int(corrected)
+
+
+def test_wait_is_observation_not_a_dispatched_input(session):
+    idle=frame(LEFT,ROW)
+    done=frame(LEFT,replace(ROW,selected=True))
+    session.backend.frames=[idle,idle,done]
+    class Wait:
+        def decide(self, session, observation, goal, history, *, step):
+            return ComputerAction(action='wait',frame_id=observation.frame_id)
+    result=agent.run_computer_agent(session,Wait(),'等待选中',lambda obs:obs.capture.controls[1].selected)
+    assert result['state']=='SUCCEEDED'
+    assert result['verified_actions']==0 and not session.backend.dispatched
+
+
+def test_budget_stop_only_when_no_input_model_or_cleanup_uncertainty():
+    from flowcraft.workflows.nodes.computer_artifact import _interface_stopped_before_input
+    receipt = dict(state='BUDGET_EXCEEDED', artifact_state='PASSED', cleanup={'confirmed':True},
+                   runtime={'model_calls':0, 'limits':{'max_model_calls':0}},
+                   task={'state':'BUDGET_EXCEEDED','verified_actions':0,'history':[],'steps':0},
+                   worker_released=True, desktop_released=True, worker_exit_code=0,
+                   session_ledger={'state':'CLEAR','verified_count':0,'errors':[],'unconfirmed_action_ids':[]})
+    assert _interface_stopped_before_input(receipt)
+    for field, update in [('task', {'steps':1}),('runtime',{'model_calls':1}),('session_ledger',{'state':'UNKNOWN'}),
+                          ('session_ledger',{'verified_count':1}), ('cleanup',{'confirmed':False})]:
+        assert not _interface_stopped_before_input({**receipt, field:{**receipt[field], **update}})
+    assert not _interface_stopped_before_input({**receipt,'desktop_released':False})
+
+
+def test_terminal_wait_only_reads_the_same_complete_window(session):
+    from flowcraft.computer.artifact_task import _InterfaceVerifier
+
+    selected = replace(ROW, selected=True)
+    done = frame(LEFT, selected)
+    verify = _InterfaceVerifier(session, [InterfaceCheck(label='周报', state='selected').expectation()], lambda: None)
+    session.backend.frames = [frame(LEFT, selected, OTHER), frame(LEFT, selected, scope_complete=False),
+                              frame(LEFT, replace(selected, sensitive=True)), frame(LEFT, ROW), done]
+    assert not verify(session.observe())
+    assert not verify(session.observe())
+    assert not verify(session.observe())
+    assert verify.on_finish(session.observe())
+    session.backend.frames = [frame(LEFT, ROW), replace(done, scope='modal')]
+    with pytest.raises(Conflict):
+        verify.on_finish(session.observe())
+    assert not session.backend.dispatched
 
 
 def test_wait_for_disabled_row_and_delayed_value_dispatches_once(session):

@@ -57,6 +57,9 @@ def planning_response_schema(available, *, expansion):
         names = sorted({name for tool in tools.values() for name, kind in tool['inputs'].items()
                         if kind != 'path' or name == 'target'})
         fields = _fields(definitions['FixedNodeSpec'])
+        # Business requirements are attached by the host from the operator's
+        # instructions. The planner must never invent or modify them.
+        fields.pop('goal_checks', None)
         fields['tool'] = {'type': 'string', 'enum': sorted(tools)}
         fields['inputs'] = _named_values({**identifier, **({'enum': names} if names else {})}, text)
         options.append(_object(fields))
@@ -183,6 +186,8 @@ def _decode_graph(graph, location, *, subflow):
             if not isinstance(node, dict):
                 continue
             path = (*location, 'nodes', index)
+            if 'goal_checks' in node:
+                raise PlanningResponseInvalid((*path, 'goal_checks'))
             _read_mapping(node, 'inputs', path)
             # Root-relative lookup has one canonical representation in saved graphs.
             # An exact "." spelling is equivalent to the empty project-relative directory.

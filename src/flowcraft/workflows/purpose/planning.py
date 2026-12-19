@@ -35,6 +35,7 @@ from flowcraft.workflows.purpose.planning_routes import (
     check_application_route, recommended_card, recommended_workflow, requested_applications,
 )
 from flowcraft.workflows.purpose.planning_groups import group_draft_results
+from flowcraft.workflows.purpose.planning_checks import bind_explicit_goal_checks, preserve_goal_checks
 from flowcraft.workflows.purpose.planning_goals import (
     check_card_connections, check_card_formats, check_card_publications, check_draft_connections, check_draft_formats,
     check_named_deliveries, named_outputs,
@@ -160,8 +161,9 @@ def purpose_operations(computer=()):
             if name not in RETIRED_PURPOSE_TOOLS and name not in _HISTORICAL_OPERATIONS
         },
         'computer': [
-            {**entry, 'inputs': authored_input_types(BACKGROUND_ARTIFACT), 'outputs': {'path': 'path'},
-             'managed_target': True}
+            {**entry, 'inputs': {k: v for k, v in authored_input_types(BACKGROUND_ARTIFACT).items()
+                                 if k != 'target' or not entry.get('terminal_only')},
+             'outputs': {'path': 'path'}, 'managed_target': not entry.get('terminal_only')}
             for entry in computer
         ],
         'content': {'input_kinds': get_args(ContentMaterialKind), 'input_formats': {'image': CONTENT_IMAGE_FORMATS},
@@ -215,6 +217,7 @@ rank_direction 为 asc 或 desc，max_records 填指定的 N，唯一列用可�
 后台界面操作为 {"id":"step_id","kind":"computer","capability":"登记的能力ID",
 "task":"可核验的界面任务","inputs":[],"output":{"kind":"file","format":"实际格式"}}。
 界面操作的 name 只用于展示能力目录，output 使用登记的输出类型和格式。
+terminal_only 为 true 的应用只核对已授权的界面状态，返回核验记录。不要提供 target，也不要用于生成或编辑文件。
 目标要求核实播放器中出现了源视频的指定画面时，选择 video_content_check 为 true 且登记的 video_reference_ms 符合要求的能力，将 verify_observation 设为 video_content。只核验这个源时间点对应的画面。缺少合适能力时报告缺口。
 AI 内容处理为 {"id":"step_id","kind":"content","instruction":"只用给定资料完成的处理要求",
 "inputs":[{"name":"material","value":{"kind":"text 或 json 或 table 或 image","label":"可选资料名"}}],
@@ -263,6 +266,8 @@ workflow 形如 {{"schema_version":{AUTHORED_WORKFLOW_VERSION},"name":"名称","
 顶层按用户可以验收、审阅、单独复用或交给下一项工作的结果分工。卡名写清业务对象和要完成的事。
 让用户能在画布上分别调整读取文件、提取信息、处理数据和导出结果。每项独立操作保留为可连线的节点。
 只服务于同一份结果的步骤可以归入同一张目的卡，业务目标用作分组名称。各步骤的输入、字段、处理规则和输出格式用实际能力参数表达。
+分组粒度由核验点决定。共享材料、关联或汇总规则、外部操作和需要确认的写入保留独立边界。只被下一步使用的本地准备工作可以收进同一张卡。
+材料结构尚未核实时，不臆造字段映射或多条备用分支。用任务已给出的列名表达处理规则，实际字段有歧义时由运行时核验并请用户选择。
 用 data.transform 的 rules.select 保留表格字段，用 json.select 提取指定路径的对象或数组。按所需格式选择兼容的导出工具。
 已直接绑定到处理步骤的文件无需为显示而重复读取。端口 label 用用户能辨认的材料或结果名称，内部编号只用于绑定。
 例如汇总台账并提取另一份交接文档，可分别用“汇总台账”和“提取交接要点”两张卡，各自映射实际交付。
@@ -615,6 +620,7 @@ _ADMISSION_GUIDANCE = {
     'APPLICATION_REQUIRED': '建议没有用上任务明确指定的应用。请核对该应用可用的操作路线。',
     'APPLICATION_EXCLUDED': '建议中的操作会启动任务已排除的应用。请改用可直接处理文件的工具。',
     'APPLICATION_UNAVAILABLE': '任务指定的应用没有已登记的可执行路线。请核对应用登记，或说明允许使用的其他方式。',
+    'GOAL_CHECK_CONFLICT': '建议无法完整保留已声明的业务要求。请保留对应操作，或手动核对并修改原要求。',
     'EXECUTION_STEP_REQUIRED': '整图建议需要具体执行步骤。',
     'FILE_SELECTION': '请从工作空间选择文件，或绑定上游产物。指定发布位置时请写出完整的项目相对路径。',
     'FILE_QUERY': '请提供要查找的文件名或匹配规则。',
@@ -867,6 +873,7 @@ def _request_candidate(gateway, task, available, *, expansion, record, catalog_c
                               if 'environment' in tool},
     }
     system = (_EXPANSION_PROMPT if expansion else _DRAFT_PROMPT) + _BLOCKER_PROMPT
+    system += '\n独立核验要求由宿主按操作者的明确要求附加。只生成响应格式列出的计划字段。'
     template = 'purpose_expansion_v3' if expansion else 'purpose_draft_v4'
     if restrictions := available.get('restrictions'):
         capabilities['restrictions'] = restrictions
@@ -910,6 +917,7 @@ def suggest_purpose_steps(gateway, workflow: PurposeWorkflowSpec, card: PurposeN
     current = card.subflow.model_dump(mode='json', exclude={'source_positions'}) if card.subflow else None
     if current:
         for step in current['nodes']:
+            step.pop('goal_checks', None)
             if step.get('kind') == 'content':
                 for port in step['inputs'].values():
                     port['configured'] = port.pop('value', None) is not None
@@ -971,6 +979,8 @@ def suggest_purpose_steps(gateway, workflow: PurposeWorkflowSpec, card: PurposeN
         required_routes = check_application_route(subflow.nodes, available, authored_text,
                                                   catalog_context[1] if catalog_context else None)
         subflow = _with_existing_inputs(card, subflow)
+        subflow = preserve_goal_checks(card.subflow, subflow)
+        subflow = bind_explicit_goal_checks(subflow, authored_text)
         subflow = subflow.model_copy(update={'nodes': _with_web_conditions(subflow.nodes, authored_text)})
         proposed = _with_new_ports(card, result, subflow, authored_text)
         validate_candidate_subflow(workflow, proposed)
@@ -1032,6 +1042,7 @@ def suggest_purpose_draft(
         proposed = validate_purpose_editor(answer['workflow'])
         if not proposed.nodes:
             raise PurposeWorkflowInvalid('EXECUTION_STEP_REQUIRED', 'The proposed graph is empty', ('nodes',))
+        proposed = bind_explicit_goal_checks(proposed, instruction)
         proposed = proposed.model_copy(update={'nodes': _with_web_conditions(proposed.nodes, instruction)})
         _check_operations(proposed.nodes, available, instruction)
         required_routes = check_application_route(proposed.nodes, available, instruction,

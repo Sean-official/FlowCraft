@@ -223,6 +223,7 @@ class VerificationEvidence(str, Enum):
     VISUAL_LANDMARK = 'new_visual_landmark_observed'
     VISUAL_REGION = 'stable_visual_region_transition'
     SAVE_DIALOG = 'owned_save_as_dialog_observed'
+    OPEN_DIALOG = 'owned_open_dialog_observed'
     CONTROL_CONDITION_CHANGED = 'observed_control_condition_changed'
     SAVE_MENU_OPENED = 'save_menu_opened'
     DOCUMENT_SAVED = 'document_bytes_match'

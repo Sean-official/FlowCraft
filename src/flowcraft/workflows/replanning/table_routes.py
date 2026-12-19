@@ -67,6 +67,18 @@ def _selection_matches_identity_transform(raw, selection, *, max_bytes, check):
         return False
 
 
+def verified_input(source: Path, expected_sha256: str, max_bytes: int, check: Callable[[], None]) -> bytes:
+    """Read the policy-bound input again when proposing or accepting a change."""
+    check()
+    with source.open('rb') as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise tagged(Denied('Table exceeds the workspace file bound'), 'INPUT_TOO_LARGE', field='source')
+    if sha256(raw).hexdigest() != expected_sha256:
+        raise tagged(Conflict('Table changed before route inspection'), 'RESOURCE_CHANGED', field='source')
+    return raw
+
+
 def propose_table_route(
     node: NodeSpec, failure: dict, *, source: Path, expected_sha256: str, max_bytes: int,
     occupied_ids: Iterable[str], check: Callable[[], None],
@@ -78,13 +90,7 @@ def propose_table_route(
             failure.get('node_id', node.id) != node.id or node.inputs.get('record_mapping') or
             source.suffix.casefold() != '.json'):
         return None
-    check()
-    with source.open('rb') as stream:
-        raw = stream.read(max_bytes + 1)
-    if len(raw) > max_bytes:
-        raise tagged(Denied('Table exceeds the workspace file bound'), 'INPUT_TOO_LARGE', field='source')
-    if sha256(raw).hexdigest() != expected_sha256:
-        raise tagged(Conflict('Table changed before route inspection'), 'RESOURCE_CHANGED', field='source')
+    raw = verified_input(source, expected_sha256, max_bytes, check)
     try:
         read_data_table('.json', raw, None)
     except Denied:

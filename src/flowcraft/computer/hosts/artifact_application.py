@@ -14,6 +14,7 @@ from flowcraft.computer.artifact_handoff import admit_artifact_application, chec
 from flowcraft.execution.process_environment import helper_environment
 from flowcraft.computer.session import safe, write_new
 from flowcraft.computer.hosts.artifact_window import ArtifactWindow
+from flowcraft.computer.hosts.selection_policy import load_terminal_selection_grant
 from flowcraft.computer.hosts.window_process import bind_window_process
 from flowcraft.computer.hosts.artifact_output import OutputReadback, WorkingCopyBaseline, file_info as _file_info, read_private_file as _read_private_file
 from flowcraft.computer.hosts.session_host import OwnedBackgroundWindow, _private_thread
@@ -41,7 +42,8 @@ def _literal_text(value):
     )
 
 
-def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=(), verify_picker_input=None):
+def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=(), verify_picker_input=None,
+                    terminal_selection=None):
     paths = (source,) if output is None else (source, output)
     file_values = {os.path.normcase(value) for path in paths for value in (str(path), path.name)}
 
@@ -61,6 +63,13 @@ def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=()
             # The filename is supplied by the host. Committing still needs an
             # independent operator decision, bound to the filled-in dialog.
             return 'allow' if action.action == 'type_text' and prepared.effect == 'interaction' else 'approve'
+        if getattr(prepared, 'backend', None) == 'native_file_open_menu':
+            if (verify_picker_input is not None and action.action == 'open' and target is not None
+                    and target.id == action.target and isinstance(observation.capture.private, dict)
+                    and observation.capture.private.get('file_open_target') == target):
+                verify_picker_input()
+                return 'approve'
+            return 'deny'
         if target is None:
             if (screenshot_only and action.target is None and isinstance(observation.capture.private, dict)
                     and observation.capture.private.get('screenshot_only') is True):
@@ -91,6 +100,9 @@ def artifact_policy(source, output, *, screenshot_only=False, screenshot_keys=()
                     and prepared.metadata.get('method') == 'EM_SETSEL' and target.role == 'edit'
                     and target.focused and not target.sensitive):
                 return 'allow'
+        if (output is None and not screenshot_only and terminal_selection is not None
+                and terminal_selection.allow(action, observation, prepared)):
+            return 'allow'
         return 'approve'
 
     return policy
@@ -113,7 +125,7 @@ def _child_environment_at(directory):
 
 
 @contextmanager
-def open_artifact_application_host(directory, desktop, check):
+def open_artifact_application_host(directory, desktop, check, *, window_factory=ArtifactWindow):
     """Launch the exact admitted executable with one private input-file argument."""
     directory = safe(directory)
     application, handoff = admit_artifact_application(directory)
@@ -291,12 +303,13 @@ def open_artifact_application_host(directory, desktop, check):
         if launcher is not None:
             identity.update(launcher_pid=launcher.pid, launcher_created=launcher.created, sha256=window_module.sha256)
         write_new(directory / 'application-process.json', identity)
-        task_window = ArtifactWindow(directory, api, process, identity, opened, handoff['source_sha256'],
-                                     raw, None if readback_only else output,
-                                     lambda: metadata()['private_output_present'],
-                                     check_window_process=process.check_binding if launcher is not None else None,
-                                     pixels_only=application.screenshot_only)
+        task_window = window_factory(directory, api, process, identity, opened, handoff['source_sha256'],
+                                       raw, None if readback_only else output,
+                                       lambda: metadata()['private_output_present'],
+                                       check_window_process=process.check_binding if launcher is not None else None,
+                                       pixels_only=application.screenshot_only)
         root = task_window.admit(check)
+        terminal_selection = load_terminal_selection_grant(directory, handoff, root)
         screenshot_access = None
         if application.screenshot_only:
             from flowcraft.computer.screenshot_surface import ScreenshotAccess
@@ -315,7 +328,7 @@ def open_artifact_application_host(directory, desktop, check):
             root, handoff['resource_key'], task_window.check_task_window, close,
             policy=artifact_policy(opened, None if readback_only else output, screenshot_only=application.screenshot_only,
                                    verify_picker_input=check_source if not working and not readback_only else None,
-                                   screenshot_keys=application.screenshot_keys),
+                                   screenshot_keys=application.screenshot_keys, terminal_selection=terminal_selection),
             click_verifier=None if readback_only else clicked,
             verify_result=lambda: result_verified, metadata=None if readback_only else metadata,
             resources=resources, synthetic=application.allow_synthetic_frames,
@@ -324,6 +337,7 @@ def open_artifact_application_host(directory, desktop, check):
             allow_local_visual=application.allow_local_visual,
             screenshot_access=screenshot_access,
             before_input=before_input,
+            terminal_selection=terminal_selection,
             drag_reorder=application.drag_reorder, ignore_independent_windows=True,
         )
     finally:

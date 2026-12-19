@@ -42,17 +42,33 @@ export type StepReceipt = {tool:string;status:string;calls:number;model_calls:nu
     reads?:{material:string;sha256:string;segments:number[];next:number|null}[];
     discoveries:{available:string[];authorization_required:string[]}[]}|null};
 export type BusinessAgent = {status:string;waiting_inputs:Record<string,OutputRef>;waiting_for:string[];
+  ready_inputs?:Record<string,OutputRef>;
   outputs:Record<string,{node:string;output:string;kind:string;sha256:string}>;steps:Record<string,StepReceipt>};
+export type RepairScope = {retained:number;dependents:string[];independent:number};
 export type PlanRevision = {revision:number;node_id:string;reason:string;added_steps:string[];method:string;
+  repair_scope?:RepairScope;requested_column?:string;
+  parameter_patch?:Partial<Record<'rules'|'label_column'|'value_column',string>>;
   previous_tool?:string;replacement_tool?:string;
   evidence_sha256?:string;selected?:string;superseded?:boolean};
 export type TaskProgress = {
   state:'UNDECLARED'|'IN_PROGRESS'|'NEEDS_REVIEW'|'VERIFIED'; verified:number; total:number;
-  items:{kind:'completion'|'deliverable'; label:string; state:'PENDING'|'VERIFIED'|'MISSING'|'UNAVAILABLE'}[];
+  items:{kind:'completion'|'deliverable'|'business'; label:string;step?:string;
+    state:'PENDING'|'VERIFIED'|'MISSING'|'UNAVAILABLE'|'NEEDS_REVIEW'}[];
+};
+export type GoalReview = {
+  step:string;kind:'sum'|'filter_eq'|'match_once'|'selection';expected:string;actual:string;
+  kinds?:('sum'|'filter_eq')[];
+  input_port?:string;
+  before?:string;after?:string;missing?:number;multiple?:number;total?:number;missing_ids?:number;repeated_ids?:number;
+  patch?:Partial<Record<'rules'|'selection',string>>;
 };
 export type PlanDecision = {node_id:string;reason:string;options?:string[];evidence_sha256?:string;
   revision:number;checkpoint_id:string;
-  kind?:'browser_archive';archive_label?:string;archive_scope?:string;decline_option?:string;
+  kind?:'browser_archive'|'browser_page'|'chart_type'|'column_binding';
+  archive_label?:string;archive_scope?:string;decline_option?:string;
+  page_number?:number;page_count?:number;collected?:number;total?:number;
+  requested_column?:string;column_usage?:string;repair_scope?:RepairScope;
+  checked_steps?:string[];downstream_rejections?:number;
   option_counts?:Record<string,number>;
   option_methods?:Record<string,'field_mapping'|'extract_table'|'merge_tables'|'select_table'>};
 export type RunCheckpoint = {version:string;checkpoint_id:string};
@@ -61,6 +77,10 @@ export type PausedPlanChange = {
 };
 export type PausedPlanPreview = {
   preview_digest:string;
+  execution_edges?:{source:string;target:string;kind:'data'|'order'}[];
+  goal_reviews?:GoalReview[];
+  pending_goal_steps?:string[];
+  goals_changed?:boolean;
   changes?:PausedPlanChange[];
   affected_steps?:string[];
   invalidated_breakpoints?:string[];
@@ -72,6 +92,7 @@ export type PausedPlanPreview = {
 export type Run = {run_id:string;workflow_id?:string;workflow_file?:FrozenWorkflowFile;started_utc?:string;format_retired?:boolean;version:string;status:string;nodes:Record<string,string>;outputs:Record<string,Record<string,unknown>>;goal_evidence?:Record<string,GoalEvidence>;error_type?:string;failure?:Failure|null;events?:RunEvent[];workflow?:V3WorkflowSpec;checkpoint_id?:string;pending_approval?:PendingApproval|null;live_approval?:LiveBackgroundApproval|null;schedule?:string[];editing?:EditingProvenance;editing_layout?:CanvasLayout;options?:{execution?:'background'};desktop_preview?:DesktopPreview|null;current_action?:{node:string;action:string;application:string;step:number;total:number};runtime?:{model_calls:number;tokens_charged:number;actions:number;execution?:'background'|'legacy';cancel_requested:boolean};
   reused_outputs?:Record<string,ReusedOutput>;purpose_document?:PurposeWorkflowSpec;purpose_progress?:Record<string,PurposeCardProgress>;purpose_trace?:PurposeTrace;authored_version?:string;review?:RunReview;model_failure?:RunModelFailure;can_continue_model?:true;can_retry_unknown_model?:true;
   business_agents?:Record<string,BusinessAgent>;
+  goal_review?:GoalReview;
   pause_before?:string[];
   paused_before?:string|null;
   edit_waits_for_review?:boolean;
@@ -79,6 +100,7 @@ export type Run = {run_id:string;workflow_id?:string;workflow_file?:FrozenWorkfl
   invalidated_breakpoints?:string[];
   task_progress?:TaskProgress;
   plan_revisions?:PlanRevision[];plan_decision?:PlanDecision;review_plan_changes?:true;partial_sample_nodes?:string[];archive_declined?:string;
+  repair_declined?:'browser_page'|'chart_type';
   content_model_progress?:'accepted'|'generating';
   browser_collection?:BrowserCollectionAuthorization;
   browser_collection_progress?:Record<string,{collected:number;limit:number;missing?:number;end?:'limit'|'exhausted'|'ordered_prefix'|null;stop?:string;
@@ -86,7 +108,7 @@ export type Run = {run_id:string;workflow_id?:string;workflow_file?:FrozenWorkfl
     search_filled?:boolean;search_detail?:{url:string;title:string;href:string;label:string};browser_closed?:boolean;network?:BrowserNetwork;
     completion?:{url:string;evidence?:string;rank_by?:string;rank_count?:number;rank_direction?:'asc'|'desc'};
     records?:{url:string;collected_at:string;values:Record<string,string|null>}[]}>};
-export type RunReviewKind = 'plan_choice'|'plan_review'|'result_review';
+export type RunReviewKind = 'plan_choice'|'column_choice'|'chart_choice'|'page_choice'|'plan_review'|'result_review'|'goal_review';
 export type RunSummary = {run_id:string;workflow_id?:string|null;workflow_file?:FrozenWorkflowFile|null;workflow_name?:string|null;version:string;status:string;started_utc:string;format_retired?:boolean|null;model_failure_kind?:ModelFailureKind;review_kind?:RunReviewKind};
 export type DeliveryItem = WorkflowDeliverable & {kind:ContentKind;author_source?:OutputRef;value?:unknown;file?:ArtifactFile&{name:string}};
 export type DeliverySnapshot = {run_id:string;workflow_id:string|null;state:'pending'|'available'|'failed'|'cleaned'|'unavailable'|'none';pinned:boolean;is_latest:boolean;can_retry:boolean;items:DeliveryItem[]};

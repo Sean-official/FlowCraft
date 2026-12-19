@@ -6,11 +6,13 @@ import FailurePanel from '../shared/FailurePanel';
 import WorkspaceFileField from '../workspace/WorkspaceFileField';
 import type {WorkspaceFileInput} from '../workspace/fileReference';
 import type {PurposeCapability} from '../workflows/purpose/types';
+import {checkLabel, checkStates, controlRoles, type InterfaceCheck} from './interfaceCheck';
 import './desktop-environments.css';
 
 type InstalledApplication = {id: string; name: string};
 type EnvironmentStatus = 'missing' | 'authorized' | 'verified';
-type Environment = {id: string; name: string; inputs: string[]; format: string; status: EnvironmentStatus};
+type Environment = {id: string; name: string; inputs: string[]; format: string; status: EnvironmentStatus;
+  interface_check?: InterfaceCheck};
 type EnvironmentSnapshot = {computer: PurposeCapability[]; managed: Environment[]};
 type Registration = EnvironmentSnapshot & {selected: string; sources: WorkspaceFileInput[]};
 type CheckSource = {path: string} & ({state: 'ready'; source: WorkspaceFileInput} | {state: 'unavailable'});
@@ -94,6 +96,11 @@ export default function DesktopEnvironmentDialog({onClose, onCatalog, onSelected
   const [query, setQuery] = useState('');
   const [application, setApplication] = useState(initialApplication || '');
   const [format, setFormat] = useState('');
+  const [checkOnly, setCheckOnly] = useState(false);
+  const [controlName, setControlName] = useState('');
+  const [controlRole, setControlRole] = useState<InterfaceCheck['role']>();
+  const [condition, setCondition] = useState<InterfaceCheck['state']>('selected');
+  const [selectIfNeeded, setSelectIfNeeded] = useState(false);
   const [sources, setSources] = useState<Material[]>([{id: 0}]);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState<'register' | 'revoke' | 'reuse' | null>(null);
@@ -117,7 +124,8 @@ export default function DesktopEnvironmentDialog({onClose, onCatalog, onSelected
   const savedCheckFailed = savedCheck && savedCheck.value !== 'checking' && 'failure' in savedCheck.value;
   const problems = materialProblems(sources);
   const materialsReady = !problems.size && sources.every(item => item.value);
-  const canConfirm = !busy && !revokeTarget && check?.state === 'ready' && Boolean(format) && materialsReady;
+  const canConfirm = !busy && !revokeTarget && check?.state === 'ready' && materialsReady
+    && Boolean(checkOnly ? controlName.trim() : format);
   const canRegister = !applicationsLoading && !savedLoading && !applicationsFailure && canConfirm && consent;
 
   useLayoutEffect(() => {
@@ -171,6 +179,11 @@ export default function DesktopEnvironmentDialog({onClose, onCatalog, onSelected
     setApplication(value);
     setSources([{id: sequence.current++}]);
     setFormat('');
+    setControlName('');
+    setSelectIfNeeded(false);
+    setControlRole(undefined);
+    setCheckOnly(false);
+    setCondition('selected');
     setFailure(null);
   }
 
@@ -203,7 +216,9 @@ export default function DesktopEnvironmentDialog({onClose, onCatalog, onSelected
         application: {id: application},
         application_digest: check.application_digest,
         sources: sources.map(item => item.value),
-        output_format: format,
+        output_format: checkOnly ? 'json' : format,
+        ...(checkOnly ? {interface_check:{label:controlName.trim(),state:condition,role:controlRole,
+          ...(selectIfNeeded&&controlRole==='listitem'&&condition==='selected'?{select_if_needed:true}:{})}} : {}),
         allow_synthetic_frames: true,
       });
       onCatalog(result.computer);
@@ -322,17 +337,46 @@ export default function DesktopEnvironmentDialog({onClose, onCatalog, onSelected
                 setConsent(false);
               }}><Plus size={14}/>添加同格式材料</button>
           </fieldset>
-          <label>结果文件格式<select value={format} disabled={!!busy} onChange={event => {
+          <label>完成条件<select value={checkOnly?'interface':'file'} disabled={!!busy}
+            onChange={event=>{setCheckOnly(event.target.value==='interface');setSelectIfNeeded(false);setConsent(false);}}>
+            <option value="file">保存结果文件</option>
+            <option value="interface">核对界面状态</option>
+          </select></label>
+          {checkOnly ? <fieldset>
+            <legend>要核对的界面状态</legend>
+            <label>控件或条目名称<input maxLength={128} value={controlName} disabled={!!busy}
+              placeholder="例如，月报.txt" onChange={e=>{setControlName(e.target.value);setSelectIfNeeded(false);setConsent(false);}}/></label>
+            <label>控件类型<select value={controlRole||''} disabled={!!busy} onChange={e=>{
+              setControlRole((e.target.value||undefined) as InterfaceCheck['role']);setSelectIfNeeded(false);setConsent(false);
+            }}>
+              <option value="">不限类型</option>
+              {Object.entries(controlRoles).map(([key,name])=><option value={key} key={key}>{name}</option>)}
+            </select></label>
+            <label>预期状态<select value={condition} disabled={!!busy} onChange={e=>{
+              setCondition(e.target.value as InterfaceCheck['state']);setSelectIfNeeded(false);setConsent(false);
+            }}>{Object.entries(checkStates).map(([key,name])=><option value={key} key={key}>{name}</option>)}</select></label>
+            <small>名称相同时请选择类型，如压缩包中的文件选「列表项」。状态已满足时会直接通过，无需另存文件。</small>
+            {((controlRole==='checkbox' && (condition==='checked'||condition==='unchecked')) ||
+              (controlRole==='treeitem' && (condition==='expanded'||condition==='collapsed'))) &&
+              <small>如果能在本机确定要改动的控件，会先请你确认操作，无需调用模型。</small>}
+            {controlRole==='listitem' && condition==='selected' && <label className="authorization-option">
+              <input type="checkbox" disabled={!!busy||!controlName.trim()} checked={selectIfNeeded}
+                onChange={event=>{setSelectIfNeeded(event.target.checked);setConsent(false);}}/>
+              <span>允许自动选中「{controlName.trim()||'指定条目'}」
+                <small>仅限原窗口中唯一匹配的可见列表项。选中后会核对结果。打开、修改等操作仍需单独确认。</small>
+              </span>
+            </label>}
+          </fieldset> : <label>结果文件格式<select value={format} disabled={!!busy} onChange={event => {
             setFormat(event.target.value);
             setConsent(false);
           }}>
             <option value="">选择输出格式</option>
             {formats.map(value => <option key={value} value={value}>{value.toUpperCase()}</option>)}
-          </select></label>
+          </select></label>}
           <label className="authorization-option">
             <input type="checkbox" checked={consent} disabled={!canConfirm} onChange={event => setConsent(event.target.checked)}/>
-            <span>允许将 {check.name || selectedApp.name} 的任务截图发送给执行模型
-              <small>我确认所选文件都是合成材料，允许截图包含其中的内容。授权仅用于当前项目，可随时撤销。</small>
+            <span>允许将 {check.name || selectedApp.name} 的控件信息和必要的任务截图发送给执行模型
+              <small>我确认所选文件都是合成材料，允许发送其中显示的内容。授权仅用于当前项目，可随时撤销。</small>
             </span>
           </label>
         </>}
@@ -353,7 +397,8 @@ export default function DesktopEnvironmentDialog({onClose, onCatalog, onSelected
             const disabled = !!busy || savedLoading || !!savedFailure;
             return <li key={environment.id}>
               <div className="desktop-saved-heading">
-                <div><strong>{environment.name} · {environment.format.toUpperCase()}</strong><small>{statusLabel[environment.status]}</small></div>
+                <div><strong>{environment.name} · {checkLabel(environment.interface_check) || environment.format.toUpperCase()}</strong>
+                  <small>{environment.interface_check?.select_if_needed && '允许自动选中 · '}{statusLabel[environment.status]}</small></div>
                 <div className="desktop-saved-actions">
                   <button className="button secondary" type="button" disabled={disabled || current === 'checking' || !!revokeTarget}
                     onClick={() => void checkSaved(environment)}>检查授权文件</button>

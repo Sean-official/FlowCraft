@@ -8,6 +8,7 @@ no window titles, typed keys, or application content are collected.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import ctypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,13 +24,6 @@ class InputSnapshot:
     foreground_hwnd: int
     focus_hwnd: int
     cursor_position: tuple[int, int]
-
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "foreground_hwnd": self.foreground_hwnd,
-            "focus_hwnd": self.focus_hwnd,
-            "cursor_position": list(self.cursor_position),
-        }
 
 
 def read_input_snapshot() -> InputSnapshot:
@@ -95,6 +89,7 @@ class InputIsolationMonitor:
         interval_seconds: float = 0.01,
         *,
         reader: Callable[[], InputSnapshot] | None = None,
+        correlate_pointer_motion: bool = False,
     ) -> None:
         if not math.isfinite(interval_seconds) or interval_seconds <= 0:
             raise ValueError("interval_seconds must be finite and positive")
@@ -114,6 +109,7 @@ class InputIsolationMonitor:
         self._max_cursor_distance = 0.0
         self._last: InputSnapshot | None = None
         self._last_sample_time: float | None = None
+        self._last_sample_valid = False
         self._sample_count = 0
         self._sample_errors = 0
         self._error_types: dict[str, int] = {}
@@ -124,6 +120,10 @@ class InputIsolationMonitor:
         self._max_gap = 0.0
         self._max_reader_seconds = 0.0
         self._worker_failed = False
+        self._correlate_pointer_motion = correlate_pointer_motion
+        self._resources = ExitStack()
+        self._pointer_motion = None
+        self._pointer_motion_report: dict[str, object] | None = None
 
     def __enter__(self) -> InputIsolationMonitor:
         self.start()
@@ -137,32 +137,50 @@ class InputIsolationMonitor:
         if self._started:
             raise RuntimeError("InputIsolationMonitor is single-use")
         self._started = True
-        self._started_utc = datetime.now(timezone.utc).isoformat()
-        self._started_monotonic = time.monotonic()
-        if not self._sample():
-            self._closed = True
-            self._mark_stopped()
-            raise RuntimeError("Could not establish input observation baseline")
-        self._thread = threading.Thread(
-            target=self._run, name="flowcraft-input-observer", daemon=True
-        )
-        self._thread.start()
+        try:
+            if self._correlate_pointer_motion:
+                from flowcraft.diagnostics.pointer_motion import PointerMotion
+
+                self._pointer_motion = self._resources.enter_context(PointerMotion())
+            self._started_utc = datetime.now(timezone.utc).isoformat()
+            self._started_monotonic = time.monotonic()
+            if not self._sample():
+                self._closed = True
+                self._mark_stopped()
+                raise RuntimeError("Could not establish input observation baseline")
+            self._thread = threading.Thread(
+                target=self._run, name="flowcraft-input-observer", daemon=True
+            )
+            self._thread.start()
+        except BaseException:
+            self._finish_pointer_motion()
+            raise
 
     def stop(self) -> None:
         if self._closed:
             return
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-            if self._thread.is_alive():
-                raise RuntimeError("Input observation reader did not stop")
-        if self._started:
-            # Include the experiment's final state even when it ends before
-            # the next scheduled poll. This remains sampled observation.
-            if self._baseline is not None and not self._worker_failed:
-                self._sample()
-            self._closed = True
-            self._mark_stopped()
+        try:
+            self._stop_event.set()
+            if self._thread is not None:
+                self._thread.join(timeout=2.0)
+                if self._thread.is_alive():
+                    raise RuntimeError("Input observation reader did not stop")
+            if self._started:
+                # Include the experiment's final state even when it ends before the next poll.
+                if self._baseline is not None and not self._worker_failed:
+                    self._sample()
+                self._closed = True
+                self._mark_stopped()
+        finally:
+            self._finish_pointer_motion()
+
+    def _finish_pointer_motion(self) -> None:
+        with self._lock:
+            motion, self._pointer_motion = self._pointer_motion, None
+        self._resources.close()
+        if motion is not None:
+            with self._lock:
+                self._pointer_motion_report = motion.report()
 
     def _mark_stopped(self) -> None:
         with self._lock:
@@ -172,6 +190,7 @@ class InputIsolationMonitor:
     def _record_error(self, exc: BaseException) -> None:
         with self._lock:
             self._sample_errors += 1
+            self._last_sample_valid = False
             name = type(exc).__name__
             self._error_types[name] = self._error_types.get(name, 0) + 1
 
@@ -189,8 +208,9 @@ class InputIsolationMonitor:
             self._max_reader_seconds = max(
                 self._max_reader_seconds, sampled_at - started
             )
-            if self._last_sample_time is not None:
-                gap = sampled_at - self._last_sample_time
+            previous_at = self._last_sample_time
+            if previous_at is not None:
+                gap = sampled_at - previous_at
                 self._gap_count += 1
                 self._gap_sum += gap
                 self._max_gap = max(self._max_gap, gap)
@@ -210,7 +230,10 @@ class InputIsolationMonitor:
                             self._first_change_ms[kind] = round((sampled_at - self._started_monotonic) * 1000)
                         self._change_counts[kind] += 1
                         self._changed[kind] = True
+                        if kind == "cursor" and self._last_sample_valid and self._pointer_motion is not None:
+                            self._pointer_motion.cursor_changed(sampled_at, previous_sample_at=previous_at)
             self._last = snapshot
+            self._last_sample_valid = True
             self._sample_count += 1
         return True
 
@@ -235,7 +258,7 @@ class InputIsolationMonitor:
                 and not self._worker_failed
                 and not any(self._changed.values())
             )
-            return {
+            report: dict[str, object] = {
                 "observation_method": "passive_win32_polling",
                 "limitation": "Changes entirely between samples may be missed.",
                 "requested_interval_seconds": self.interval_seconds,
@@ -248,8 +271,6 @@ class InputIsolationMonitor:
                 ),
                 "running": running,
                 "worker_failed": self._worker_failed,
-                "baseline": self._baseline.as_dict() if self._baseline else None,
-                "last": self._last.as_dict() if self._last else None,
                 "sample_count": self._sample_count,
                 "sample_errors": self._sample_errors,
                 "error_types": dict(self._error_types),
@@ -266,3 +287,15 @@ class InputIsolationMonitor:
                 "max_reader_seconds": self._max_reader_seconds,
                 "no_input_changes_observed": valid,
             }
+            if self._pointer_motion_report is not None:
+                motion = self._pointer_motion_report
+                count = motion.get("device_correlated_changes")
+                correlated = count if isinstance(count, int) else 0
+                report["pointer_motion"] = motion
+                report["isolation_diagnostics"] = {
+                    "user_input_may_have_coincided": correlated > 0,
+                    "cursor_source_unknown": self._change_counts["cursor"] > correlated,
+                    "foreground_changed": self._changed["foreground"],
+                    "focus_changed": self._changed["focus"],
+                }
+            return report

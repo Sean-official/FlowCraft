@@ -171,6 +171,7 @@ class OwnedBackgroundWindow:
     local_visual_reader: object | None = None
     screenshot_access: object | None = None
     before_input: Callable | None = None
+    terminal_selection: object | None = None
 
     @classmethod
     def from_process(

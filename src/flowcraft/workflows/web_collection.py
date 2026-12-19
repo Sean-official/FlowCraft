@@ -24,6 +24,7 @@ from flowcraft.workflows.browser_history import BrowserHistory, network_counts
 from flowcraft.workflows.definition import BROWSER_COLLECT, BROWSER_CU_TOOLS, BrowserCollectionInputs, BrowserPageTraversalInputs, browse_target_path
 from flowcraft.workflows.interactive_search import DETAIL_DECISION_STRATEGY, InteractiveSearch
 from flowcraft.workflows.rank_navigation import rank_navigation
+from flowcraft.workflows.replanning import pagination
 
 
 PUBLIC_INTERACTIVE_POLICY = 'public-interactive-v1'
@@ -68,8 +69,7 @@ _END_OF_RESULTS = re.compile(
     r'\b(?:(?:no (?:more )?|0 )(?:results|records|items)|all (?:results|records|items) (?:shown|displayed)|'
     r'end of (?:the )?(?:results|records|catalogue|catalog|list)|last page)\b|'
     r'(?:没有|暂无|无)(?:更多)?(?:搜索)?(?:结果|记录|数据)|(?:已到|已经到达)(?:列表)?末页|'
-    r'最后一页|(?:列表|搜索结果)(?:已经|已)?结束|(?:第\s*(\d+)\s*页\s*(?:[／/]|共)\s*(\d+)\s*页)|'
-    r'\bpage\s+(\d+)\s+(?:of\s+|/\s*)(\d+)\b', re.I)
+    r'最后一页|(?:列表|搜索结果)(?:已经|已)?结束|' + pagination.POSITION_PATTERN, re.I)
 _NEXT_LABEL = re.compile(r'^(?:下一页|下页|下一頁|next(?: page)?|[›»→])$', re.I)
 _ZERO_RESULTS = re.compile(r'\b(?:no (?:results|records|items)|0 (?:results|records|items))\b|'
                            r'(?:没有|暂无|无)(?:搜索)?(?:结果|记录|数据)', re.I)
@@ -202,7 +202,8 @@ def partial_sample_available(report, node):
     stopped = ((report.get('plan_decision') or {}).get('node_id') or failure.get('node_id'))
     progress = (report.get('browser_collection_progress') or {}).get(node, {})
     return ((report.get('status') in {'FAILED', 'NEEDS_REVIEW'}
-             or report.get('status') == 'REJECTED' and report.get('archive_declined') == node)
+             or report.get('status') == 'REJECTED' and (report.get('archive_declined') == node
+                 or report.get('repair_declined') == 'browser_page' and stopped == node))
             and failure.get('code') == 'PUBLIC_WEB_COVERAGE'
             and (stopped == node if stopped else report.get('next_nodes') == [node])
             and progress.get('stop_code') in {'coverage', 'resource_limit'} and progress.get('collected', 0) > 0)
@@ -310,7 +311,10 @@ def _apply_record(state, spec, values, page):
                                   or not _visible(value, page)) for value in values.values()):
         raise CollectionStopped('model_decision')
     key = values[spec.key_column]
-    if any(row['values'][spec.key_column] == key for row in state['records']):
+    existing = next((row for row in state['records'] if row['values'][spec.key_column] == key), None)
+    if existing is not None:
+        if state.get('page_started') and existing['values'] != values:
+            raise CollectionStopped('coverage')
         return False
     state['records'].append({'values': values, 'url': page['url'], 'collected_at': page.get('collected_at') or utc()})
     return True
@@ -516,7 +520,7 @@ def _open_observed_session(collection, spec, check, scope, history, *, track_cle
             history.start('close').finish('observed')
 
 
-def _collect(tools, node, collection, spec, digest):
+def _collect(tools, node, collection, spec, digest, *, page_repair=False):
     saved = tools.control.setting(_state_key(node))
     state = json.loads(saved) if saved is not None else {
         'digest': digest, 'records': [], 'turn': 0, 'end': None, 'limit': int(spec.max_records), 'started_at': utc(),
@@ -532,6 +536,10 @@ def _collect(tools, node, collection, spec, digest):
     state.setdefault('navigation', [])
     archive_enabled = rows and spec.archive_link_label is not None
     archive = _approved_archive(tools.control, node, state) if archive_enabled else None
+    resume_page = pagination.approved_page(tools.control, node, state) if page_repair else None
+    if resume_page:
+        state['page_started'] = True
+        state.pop('browser_closed', None)
     state.pop('stop', None)
     _save(tools.control, node, state)
     scope = tools.browser_site or PublicSiteScope.exact_origin(spec.url)
@@ -546,7 +554,7 @@ def _collect(tools, node, collection, spec, digest):
     ranked_routes = bool(rank_by and browser_binding.get('browser_rank_strategy') == 'observed-rank-v1')
     proof = None
     interactive = InteractiveSearch(spec.query, scope) if collection.binding()['mode'] == 'public_interactive' and spec.query else None
-    track_cleanup = interactive is not None or archive_enabled
+    track_cleanup = interactive is not None or archive_enabled or page_repair
     detail_required = getattr(spec, 'search_goal', None) == 'detail'
     host_steps = (interactive is not None and detail_required and
                   browser_binding.get('browser_detail_strategy') == DETAIL_DECISION_STRATEGY)
@@ -555,10 +563,16 @@ def _collect(tools, node, collection, spec, digest):
         raise ReplayBlocked('The browser session has an unconfirmed action or resource')
     if track_cleanup:
         state.pop('browser_closed', None)
+    start = scope.require(archive['archive']) if archive else None
+    if resume_page:
+        start = scope.require(resume_page['link'])
     with _open_observed_session(collection, spec, tools.control.check, scope, history,
-                                track_cleanup=track_cleanup,
-                                start=scope.require(archive['archive']) if archive else None) as (browser, observation):
+                                track_cleanup=track_cleanup, start=start) as (browser, observation):
         state['landed_url'] = observation.page['url']
+        if resume_page:
+            if not pagination.confirm_landing(resume_page, observation.page, _reported_totals(observation.page), coverage):
+                raise CollectionStopped('coverage')
+            _save(tools.control, node, state)
         if archive:
             _confirm_archive_landing(archive, observation.page, spec, coverage)
             _save(tools.control, node, state)
@@ -574,6 +588,8 @@ def _collect(tools, node, collection, spec, digest):
                 page['controls'] = [item for item in page['controls'] if item['id'] not in archive_targets]
             if coverage is not None:
                 _observe_coverage(coverage, observation.page, search_result=search_result)
+                if resume_page and not pagination.track_continuation(resume_page, observation.page, coverage):
+                    raise CollectionStopped('coverage')
             search = None
             if interactive:
                 if counters := network_counts(observation.page):
@@ -676,7 +692,8 @@ def _collect(tools, node, collection, spec, digest):
                     completion = {'url': page['url'], 'evidence': evidence}
                     if coverage is not None:
                         total = _confirmed_total(page, evidence, coverage, state['records'])
-                        if total is None:
+                        if total is None or (resume_page and not pagination.reached_end(
+                                resume_page, observation.page, coverage)):
                             raise CollectionStopped('coverage')
                         completion['reported_total'] = total
                     if rank_by:
@@ -728,6 +745,15 @@ def _collect(tools, node, collection, spec, digest):
                 try:
                     observation = browser.act({**action, 'frame_id': page['frame_id']})
                 except PublicPageUnavailable as error:
+                    if page_repair and not resume_page and action['action'] == 'click':
+                        target = next((item for item in page['controls'] if item['id'] == action.get('target')), None)
+                        if target and _next_link(target):
+                            offer = pagination.propose(state, spec, before, target, getattr(error, 'http_status', None),
+                                                       _reported_totals(before))
+                            if offer:
+                                state['page_offer'] = offer
+                                _save(tools.control, node, state)
+                                raise CollectionStopped('coverage', http_status=offer['http_status']) from None
                     if archive_enabled and archive is None and action['action'] == 'click':
                         target = next((item for item in page['controls'] if item['id'] == action.get('target')), None)
                         offer = _archive_offer(state, spec, scope, before, target, error)
@@ -797,13 +823,15 @@ def collect_web(tools, node, operation, arguments):
                          tools.control, check=check_target, event=tools.event, workflow_version=tools.workflow_version)
 
     interrupted = None
+    binding = json.loads(tools.control.setting('browser_binding') or '{}')
+    page_repair = pagination.eligible(spec) and binding.get('browser_page_strategy') == pagination.STRATEGY
     track_cleanup = (collection.binding()['mode'] == 'public_interactive' and spec.query
-                     or rows and spec.archive_link_label is not None)
+                     or rows and spec.archive_link_label is not None or page_repair)
 
     def retrieve(context):
         nonlocal interrupted
         try:
-            state = _collect(tools, node, collection, spec, context.operation_digest)
+            state = _collect(tools, node, collection, spec, context.operation_digest, page_repair=page_repair)
         except PublicPageUnavailable as error:
             interrupted = error
             state = json.loads(tools.control.setting(_state_key(node)))

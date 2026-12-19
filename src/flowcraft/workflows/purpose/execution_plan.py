@@ -11,6 +11,7 @@ from flowcraft.workflows.purpose.definition import (
 )
 from flowcraft.workflows.purpose.computer_steps import bind_computer_tasks, describe_computer_tasks
 from flowcraft.workflows.purpose.business_agents import freeze_agents
+from flowcraft.workflows.purpose.goal_contracts import freeze_goal_checks
 
 
 def authored_step_location(workflow, origin, field=None):
@@ -60,8 +61,10 @@ def prepare_purpose(workflow: PurposeWorkflowSpec, capabilities):
 
 
 def purpose_manifest(workflow, compiled, tasks):
+    checks = freeze_goal_checks(workflow, compiled.trace)
     return {
         'version': workflow.digest,
+        **({'goal_checks': checks} if checks else {}),
         'trace': compiled.trace,
         'agents': freeze_agents(workflow, compiled),
         'deliverable_sources': {item.name: item.source.model_dump(mode='json') for item in workflow.deliverables},
@@ -78,6 +81,10 @@ def read_purpose_snapshot(run_dir, manifest, execution):
         if (setting is None or json.loads(setting) != frozen or workflow.digest != frozen['version']
                 or set(frozen['trace']['steps']) != {node.id for node in execution.nodes}):
             raise Conflict('The frozen purpose definition or lineage changed')
+        # The two persisted copies must still describe the independently authored requirements.
+        declared = freeze_goal_checks(workflow, frozen['trace'])
+        if declared != frozen.get('goal_checks', {}) or (declared and compile_purpose(workflow).trace != frozen['trace']):
+            raise Conflict('The saved business goals no longer match the authored workflow')
     except (OSError, ValueError) as error:
         raise Conflict('The frozen purpose definition is unreadable') from error
     return workflow

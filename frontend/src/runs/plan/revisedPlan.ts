@@ -40,11 +40,26 @@ export function buildRevisedPlan(workflow: PurposeWorkflowSpec, revisions: PlanR
   let topLevelChanged = false;
   for (const revision of revisions) {
     if (revision.superseded) continue;
-    if (revision.previous_tool === 'data.transform' && revision.replacement_tool === 'json.select') {
+    const parameterEdit = revision.method === 'column_binding' || revision.method === 'chart.bar';
+    if (parameterEdit || (revision.previous_tool === 'data.transform' && revision.replacement_tool === 'json.select')) {
       const origin = trace?.steps[revision.node_id];
       const replace = <T extends PurposeGraphNode>(node:T):T|PurposeFixedNode => {
         if (node.id !== (origin?.step ?? origin?.node ?? revision.node_id)
-          || node.kind !== undefined || node.tool !== 'data.transform') return node;
+          || node.kind !== undefined) return node;
+        if (revision.method === 'chart.bar') {
+          return node.tool==='data.chart' ? {...node,inputs:{...node.inputs,chart_type:'bar'}} : node;
+        }
+        if (revision.method === 'column_binding') {
+          const inputs = {...node.inputs};
+          const keys = node.tool==='data.transform' ? ['rules'] as const
+            : node.tool==='data.chart' ? ['label_column','value_column'] as const : [];
+          for (const key of keys) {
+            const value = revision.parameter_patch?.[key];
+            if (typeof value==='string') inputs[key]=value;
+          }
+          return {...node,inputs};
+        }
+        if (node.tool !== 'data.transform') return node;
         const inputs = Object.fromEntries(Object.entries(node.inputs).filter(([key]) =>
           key === 'source' || key === 'target' || key === 'expected_sha256'));
         return {...node, tool:'json.select', inputs};
@@ -52,7 +67,7 @@ export function buildRevisedPlan(workflow: PurposeWorkflowSpec, revisions: PlanR
       workflow = {...workflow, nodes:workflow.nodes.map(node => {
         if (!origin?.step) return replace(node);
         if (node.id !== origin.node || node.kind !== 'purpose' || !node.subflow) return node;
-        revisedParents.add(node.id);
+        if (!parameterEdit) revisedParents.add(node.id);
         return {...node, subflow:{...node.subflow, nodes:node.subflow.nodes.map(replace)}};
       })};
       continue;

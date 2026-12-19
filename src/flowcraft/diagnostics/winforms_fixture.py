@@ -19,6 +19,10 @@ import uuid
 
 from flowcraft.paths import PROJECT_ROOT
 from flowcraft.computer.private_desktop import DesktopAPI, enable_physical_dpi, validate_desktop_name
+from flowcraft.diagnostics.controls_fixture import (
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL,
+    CHOICES, COMBO_ID, CONTROLS_MODE, MODAL_TITLE, OPEN_MODAL_LABEL, WM_OPEN_MODAL, WM_RELAYOUT,
+)
 
 
 TEXT_LIMIT = 256
@@ -209,6 +213,7 @@ class _NativeFixture:
         self.model = FixtureState()
         self.hwnd = 0
         self.children = {}
+        self.controls_mode = False
         self.original_procs = {}
         self.user = ctypes.WinDLL("user32", use_last_error=True)
         self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -243,8 +248,11 @@ class _NativeFixture:
         bind(self.user, "CallWindowProcW", [ctypes.c_void_p, wintypes.HWND, wintypes.UINT,
              wintypes.WPARAM, wintypes.LPARAM], self.result_type)
         bind(self.user, "SetWindowLongPtrW", [wintypes.HWND, ctypes.c_int, self.result_type], self.result_type)
+        bind(self.user, "MoveWindow", [wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, wintypes.BOOL], wintypes.BOOL)
         bind(self.user, "SendMessageW", [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], self.result_type)
         bind(self.user, "PostMessageW", [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], wintypes.BOOL)
+        bind(self.user, "MessageBoxW", [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT], ctypes.c_int)
         for name in ("ShowWindow",):
             bind(self.user, name, [wintypes.HWND, ctypes.c_int], wintypes.BOOL)
         for name in ("UpdateWindow", "DestroyWindow", "IsWindow"):
@@ -324,6 +332,13 @@ class _NativeFixture:
             self.model.checkbox_checked = self.user.SendMessageW(self.children["checkbox"], 0x00F0, 0, 0) == 1  # BM_GETCHECK
 
     def _main(self, hwnd, message, wparam, lparam):
+        if self.controls_mode and message == WM_RELAYOUT and not wparam and not lparam:
+            assert_private_desktop(self.desktop)
+            x, y, width, height = LAYOUT['button']
+            return int(self.user.MoveWindow(self.children['button'], x - 18, y, width, height, True))
+        if self.controls_mode and message == WM_OPEN_MODAL and not wparam and not lparam:
+            self._controls_dialog()
+            return 0
         if message == 0x00FF:  # WM_INPUT: keep an independent count, read no payload.
             self.model.raw_input_received()
             self._persist()
@@ -334,6 +349,8 @@ class _NativeFixture:
                 self.model.button_clicked()
                 self._persist()
                 self.user.InvalidateRect(hwnd, None, False)
+                if self.controls_mode and not self.user.PostMessageW(hwnd, WM_OPEN_MODAL, 0, 0):
+                    raise ctypes.WinError(ctypes.get_last_error())
             elif (control_id == CONTROL_IDS["checkbox"] and notification == 0
                   and int(lparam) == self.children.get("checkbox")):
                 self._read_checkbox()
@@ -482,8 +499,39 @@ class _NativeFixture:
             selected = None
         _atomic_json(self.directory / 'selection.json', {'matched': selected == str(expected)})
 
+    def _create_combo(self):
+        combo = self.user.CreateWindowExW(0, 'ComboBox', '', 0x50210003, 602, 202, 226, 130,
+                                          self.hwnd, COMBO_ID, self.instance, None)
+        if not combo:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.user.SendMessageW(combo, 0x0030, self.font, 1)
+        for choice in CHOICES:
+            text = ctypes.create_unicode_buffer(choice)
+            if self.user.SendMessageW(combo, CB_ADDSTRING, 0, ctypes.addressof(text)) < 0:
+                raise RuntimeError('Fixture could not create its native choices')
+        if self.user.SendMessageW(combo, CB_SETCURSEL, 0, 0) != 0:
+            raise RuntimeError('Fixture could not set its initial choice')
+        return int(combo)
+
+    def _controls_dialog(self):
+        assert_private_desktop(self.desktop)
+        combo = self.children['combo']
+        choice = self.user.SendMessageW(combo, CB_GETCURSEL, 0, 0)
+        self._read_checkbox()
+        checked = self.model.checkbox_checked
+        collapsed = self.user.SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) == 0
+        summary = f'Choice: {CHOICES[choice] if 0 <= choice < len(CHOICES) else "Unavailable"}\nEnabled: {checked}'
+        reply = self.user.MessageBoxW(self.hwnd, summary, MODAL_TITLE, 0x0001)
+        if not reply:
+            raise ctypes.WinError(ctypes.get_last_error())
+        _atomic_json(self.directory / 'controls-result.json', {
+            'selected_index': choice, 'checkbox_checked': checked,
+            'dropdown_closed': collapsed, 'confirmed': reply == 1,
+        })
+
     def run(self, file_dialog=None):
         import psutil
+        self.controls_mode = file_dialog == CONTROLS_MODE
         self._register(self.class_name, self.main_callback)
         self._register(self.canvas_class, self.canvas_callback)
         try:
@@ -497,6 +545,8 @@ class _NativeFixture:
                 if name == "edit": style |= 0x00800000 | 0x0004 | 0x0040 | 0x0100
                 if name == "checkbox": style |= 0x0003  # BS_AUTOCHECKBOX; native UIA TogglePattern.
                 caption = "Increment button" if name == "button" else "Enable option" if name == "checkbox" else ""
+                if self.controls_mode and name == 'button':
+                    caption = OPEN_MODAL_LABEL
                 child = int(self.user.CreateWindowExW(0, class_name, caption, style, x, y, width, height,
                             self.hwnd, CONTROL_IDS[name], self.instance, None) or 0)
                 if not child:
@@ -512,12 +562,15 @@ class _NativeFixture:
                     self.original_procs[child] = original
                 if name == "edit":
                     self.user.SendMessageW(child, 0x00C5, TEXT_LIMIT, 0)  # EM_SETLIMITTEXT
+            if self.controls_mode:
+                self.children['combo'] = self._create_combo()
             self.user.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE; Desktop itself stays inactive.
             self.user.UpdateWindow(self.hwnd)
             self._raw_input()
             self._persist()
             windows = {}
-            for name, child in self.children.items():
+            for name in LAYOUT:
+                child = self.children[name]
                 rect = wintypes.RECT()
                 self.user.GetWindowRect(child, ctypes.byref(rect))
                 x, y, width, height = LAYOUT[name]
@@ -533,8 +586,9 @@ class _NativeFixture:
                 "checkbox_hwnd": self.children["checkbox"],
                 "controls": windows, "layout": {name: list(box) for name, box in LAYOUT.items()},
                 "text_limit": TEXT_LIMIT, "event_limit": EVENT_LIMIT, "canvas_uia_patterns": [],
-                "raw_input_registration": dict(self.raw_input_registration)})
-            if file_dialog:
+                "raw_input_registration": dict(self.raw_input_registration),
+                **({'combo_hwnd': self.children['combo']} if self.controls_mode else {})})
+            if file_dialog and not self.controls_mode:
                 self._file_dialog(file_dialog)
             message = wintypes.MSG()
             while True:
@@ -561,7 +615,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--desktop", required=True)
-    parser.add_argument("--file-dialog", choices=("open", "save"))
+    parser.add_argument("--file-dialog", choices=("open", "save", CONTROLS_MODE))
     args = parser.parse_args(argv)
     desktop = assert_private_desktop(args.desktop)
     directory = checked_directory(args.directory)

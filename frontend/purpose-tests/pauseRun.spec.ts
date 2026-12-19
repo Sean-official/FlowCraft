@@ -130,6 +130,9 @@ test('reopens a paused run, cancels a draft, and applies a reviewed change to th
   expect(preview.pending_steps).toContain('read_1');
   expect(preview.pending_steps).not.toContain('drop_later');
   const impact=reopened.getByRole('region',{name:'修改影响'});
+  await expect(reopened.getByTestId('task-drop_later')).toHaveAttribute('data-change','removed');
+  await expect(reopened.getByTestId('task-read_1')).toHaveAttribute('data-change','added');
+  await impact.getByRole('button',{name:'展开明细'}).click();
   await expect(impact.getByRole('region',{name:'重新计算'})).toContainText('读取交接资料');
   await expect(impact.getByRole('region',{name:'保留结果'})).toContainText('读取核对依据');
   await expect(impact.getByRole('region',{name:'待执行'})).toContainText('读取文件');
@@ -139,12 +142,17 @@ test('reopens a paused run, cancels a draft, and applies a reviewed change to th
   await action(reopened,'按新计划继续').click();
   const applyResponse=await applied;
   expect(applyResponse.ok(),await applyResponse.text()).toBe(true);
+  const submitted=applyResponse.request().postDataJSON();
+  expect(submitted.workflow.nodes.map((node:{id:string})=>node.id)).not.toContain('drop_later');
+  expect(submitted.layout.positions).not.toHaveProperty('drop_later');
+  expect(submitted.layout).toEqual(previewResponse.request().postDataJSON().layout);
   const revised=await applyResponse.json();
   expect(revised.checkpoint_id).not.toBe(checkpoint.checkpoint_id);
   const resumeResponse=await resumed;
   expect(resumeResponse.ok(),await resumeResponse.text()).toBe(true);
   expect(resumeResponse.request().postDataJSON()).toMatchObject({version:revised.version,checkpoint_id:revised.checkpoint_id});
   await expect(runStatus(reopened)).toHaveText('已完成');
+  await expect(reopened.getByTestId('workflow-canvas').locator('[data-change]')).toHaveCount(0);
   expect(await report()).toMatchObject({run_id,status:'SUCCEEDED',runtime:{model_calls:0},
     nodes:{read_source:'SUCCEEDED',read_stable:'SUCCEEDED',read_1:'SUCCEEDED',publish_result:'SUCCEEDED'}});
   expect(await readFile(join(workspace,target),'utf8')).toBe(await readFile(join(workspace,'replacement.txt'),'utf8'));

@@ -159,7 +159,7 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
         <label className="authorization-option"><input type="checkbox" checked={computer} onChange={event=>setComputer(event.target.checked)}/>
           <span>允许本次运行使用以下后台应用能力</span></label>
         <ul className="authorization-urls">{computerSteps.map((step,index)=><li key={index}><strong>{step.name||'操作应用界面'}</strong> · {step.task}</li>)}</ul>
-        {computerSteps.some(step=>step.visual)&&<p className="authorization-note">执行模型将收到已授权应用的合成任务画面。</p>}
+        {computerSteps.some(step=>step.visual)&&<p className="authorization-note">优先在本机核对。需要模型时先提供控件信息，必要时还会发送已授权的合成任务截图。</p>}
       </>}
       {contentProcessing&&<>
         {!webContent&&<label className="authorization-option">

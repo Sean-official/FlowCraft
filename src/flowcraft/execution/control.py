@@ -167,8 +167,10 @@ class RuntimeControl:
         with self.db(read_only=True) as db:
             settings = dict(db.execute("SELECT key,value FROM settings "
                                        "WHERE key IN ('pause_before','manual_pause','invalidated_breakpoints')"))
+        pause = json.loads(settings.get('manual_pause', '{}'))
         return {'pause_before': json.loads(settings.get('pause_before', '[]')),
-                'paused_before': json.loads(settings.get('manual_pause', '{}')).get('paused_before'),
+                **({'goal_review': pause['goal_review']} if 'goal_review' in pause else {}),
+                'paused_before': pause.get('paused_before'),
                 'invalidated_breakpoints': json.loads(settings.get('invalidated_breakpoints', '[]'))}
 
     def open_manual_pause_window(self, *, checkpoint_id=None):
@@ -205,12 +207,14 @@ class RuntimeControl:
             if receipt:
                 db.execute('INSERT INTO settings VALUES(?,?)', (receipt, '1'))
 
-    def record_manual_pause(self, checkpoint_id, *, paused_before=None):
+    def record_manual_pause(self, checkpoint_id, *, paused_before=None, goal_review=None):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             paused_at = time.time()
             self._check_elapsed(db, stopped_at=paused_at)
             value = {'checkpoint_id': checkpoint_id, 'paused_at': paused_at}
+            if goal_review:
+                value['goal_review'] = goal_review
             if paused_before is not None:
                 row = db.execute("SELECT value FROM settings WHERE key='pause_before'").fetchone()
                 remaining = json.loads(row['value']) if row else []
@@ -248,6 +252,7 @@ class RuntimeControl:
                 db.execute("INSERT OR REPLACE INTO settings VALUES('invalidated_breakpoints',?)",
                            (json.dumps(invalidated),))
             value['checkpoint_id'] = new_checkpoint_id
+            value.pop('goal_review', None)
             db.execute("UPDATE settings SET value=? WHERE key='manual_pause'", (json.dumps(value),))
 
     def register_desktop(self,directory):

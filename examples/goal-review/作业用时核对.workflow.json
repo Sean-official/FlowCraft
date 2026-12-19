@@ -1,0 +1,187 @@
+{
+  "filename": "作业用时核对.workflow.json",
+  "layout": {
+    "positions": {},
+    "viewport": null
+  },
+  "workflow": {
+    "schema_version": 5,
+    "name": "作业用时核对",
+    "nodes": [
+      {
+        "id": "items",
+        "name": "读取作业清单",
+        "tool": "file.inspect",
+        "inputs": {
+          "path": "作业清单.csv"
+        }
+      },
+      {
+        "id": "directory",
+        "name": "读取课程目录",
+        "tool": "file.inspect",
+        "inputs": {
+          "path": "课程目录.json"
+        }
+      },
+      {
+        "id": "todo",
+        "name": "筛选待提交作业",
+        "tool": "data.transform",
+        "inputs": {
+          "rules": "{\"where\":[{\"column\":\"提交状态\",\"op\":\"eq\",\"value\":\"待提交\"}]}"
+        },
+        "goal_checks": [
+          {
+            "kind": "filter_eq",
+            "column": "提交状态",
+            "value": "待提交"
+          }
+        ]
+      },
+      {
+        "id": "term",
+        "name": "提取本学期课程",
+        "tool": "json.select",
+        "inputs": {
+          "selection": "[\"本学期\"]"
+        },
+        "goal_checks": [
+          {
+            "kind": "selection",
+            "path": [
+              "本学期"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "match",
+        "name": "关联作业与课程",
+        "tool": "data.join",
+        "inputs": {
+          "left_key": "课程编号",
+          "right_key": "课号"
+        },
+        "goal_checks": [
+          {
+            "kind": "match_once",
+            "row_id": "作业编号"
+          }
+        ]
+      },
+      {
+        "id": "rows",
+        "name": "提取匹配项",
+        "tool": "json.select",
+        "inputs": {
+          "selection": "[\"joined\"]"
+        }
+      },
+      {
+        "id": "total",
+        "name": "汇总各科用时",
+        "tool": "data.transform",
+        "inputs": {
+          "rules": "{\"types\":{\"已用分钟\":\"number\"},\"group\":{\"by\":[\"课程\"],\"measures\":[{\"operation\":\"sum\",\"column\":\"已用分钟\",\"name\":\"合计分钟\"}]}}"
+        },
+        "goal_checks": [
+          {
+            "kind": "sum",
+            "column": "预计分钟"
+          }
+        ]
+      },
+      {
+        "id": "publish",
+        "name": "导出作业用时表",
+        "tool": "data.export_csv",
+        "inputs": {
+          "target": "待交作业用时.csv"
+        }
+      }
+    ],
+    "bindings": [
+      {
+        "source": {
+          "node": "items",
+          "output": "path"
+        },
+        "target": {
+          "node": "todo",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "directory",
+          "output": "path"
+        },
+        "target": {
+          "node": "term",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "todo",
+          "output": "path"
+        },
+        "target": {
+          "node": "match",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "term",
+          "output": "path"
+        },
+        "target": {
+          "node": "match",
+          "input": "second_source"
+        }
+      },
+      {
+        "source": {
+          "node": "match",
+          "output": "path"
+        },
+        "target": {
+          "node": "rows",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "rows",
+          "output": "path"
+        },
+        "target": {
+          "node": "total",
+          "input": "source"
+        }
+      },
+      {
+        "source": {
+          "node": "total",
+          "output": "path"
+        },
+        "target": {
+          "node": "publish",
+          "input": "source"
+        }
+      }
+    ],
+    "order": [],
+    "deliverables": [
+      {
+        "name": "待交作业用时表",
+        "source": {
+          "node": "publish",
+          "output": "path"
+        }
+      }
+    ]
+  }
+}

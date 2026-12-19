@@ -49,7 +49,11 @@ export function runReviewKind(run:Run|null):RunReviewKind|undefined {
   if (!run || run.format_retired || modelRunFailure(run) || !reviewStates.has(run.status)) {
     return undefined;
   }
+  if (run.status==='PAUSED' && run.goal_review) return 'goal_review';
   if (run.plan_decision) {
+    if (run.plan_decision.kind==='column_binding') return 'column_choice';
+    if (run.plan_decision.kind==='browser_page') return 'page_choice';
+    if (run.plan_decision.kind==='chart_type') return 'chart_choice';
     return run.plan_decision.kind!=='browser_archive' && (run.plan_decision.options?.length??0)>1
       ? 'plan_choice' : 'plan_review';
   }
@@ -57,7 +61,7 @@ export function runReviewKind(run:Run|null):RunReviewKind|undefined {
 }
 
 export function runReviewNode(run:Run) {
-  return run.plan_decision?.node_id || modelRunFailure(run)?.node_id || run.failure?.node_id
+  return run.goal_review?.step || run.plan_decision?.node_id || modelRunFailure(run)?.node_id || run.failure?.node_id
     || Object.keys(run.nodes).find(node => run.nodes[node] === 'NEEDS_REVIEW') || run.next_nodes?.[0];
 }
 
@@ -67,7 +71,7 @@ export function displayNodeStatus(run:Run|null, node:string) {
   const status = run.nodes[node];
   if (model?.node_id === node) return displayRunStatus(status, model.kind);
   if (activeBackgroundApproval(run)?.node_id===node) return 'WAITING_APPROVAL';
-  if (run.plan_decision?.node_id===node) return 'NEEDS_REVIEW';
+  if (run.plan_decision?.node_id===node || run.status==='PAUSED'&&run.goal_review?.step===node) return 'NEEDS_REVIEW';
   if (requiresResultReview(run) && runReviewNode(run)===node) return 'UNKNOWN';
   if (run.status==='PAUSED' && run.paused_before===node) return 'PAUSED';
   if (run.status==='INTERRUPTED' && run.next_nodes?.[0]===node) return 'INTERRUPTED';
@@ -100,7 +104,7 @@ export function displayPurposeProgress(run:Run|null) {
     }
   }
   const model = modelRunFailure(run);
-  const attentionId=model?.node_id || activeBackgroundApproval(run)?.node_id || run.plan_decision?.node_id
+  const attentionId=model?.node_id || activeBackgroundApproval(run)?.node_id || run.plan_decision?.node_id || run.goal_review?.step
     || (requiresResultReview(run) ? runReviewNode(run)
       : run.status==='PAUSED' ? run.paused_before : run.status==='INTERRUPTED' ? run.next_nodes?.[0] : undefined);
   if (attentionId) {

@@ -5,20 +5,21 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangle, ArrowRight, ArrowRightToLine, Check, ChevronDown, ChevronRight, ChevronUp, Circle, ClipboardList,
-  Clock, GitBranch, LoaderCircle, PackageCheck, PackagePlus, Pause, PencilLine, Plus, RotateCcw, Sparkles, Target,
+  Clock, GitBranch, LoaderCircle, Minus, PackageCheck, PackagePlus, Pause, PencilLine, Plus, RotateCcw, Sparkles, Target,
 } from 'lucide-react';
 import {isCompletedNodeStatus} from '../../../runs/types';
 import {PAUSED_PLAN_MARKS} from '../../../runs/plan/pausedPlanScope';
 import {TOOL_ICONS} from '../../tools';
+import {CHANGE_LABELS} from '../graphDiff';
 import {nodeFacts,type NodeFact} from '../nodeFacts';
 import type {OutputRef,WorkflowDeliverable} from '../../types';
 import {PURPOSE_PORT_LABELS, purposeNodeTitle} from '../nodeLabels';
 import {isFilePortKind} from '../operationCatalog';
 import {BoundaryCard} from './boundaries';
-import {deliveryPath, WirePattern} from './WirePattern';
+import {bypassPath, WirePattern} from './WirePattern';
 import {
   type ConnectionSource, type ConnectionTarget, type Port, type CanvasNode, type GroupNode,
-  type CanvasEdge, inputHandleId, outputHandleId, orderInput, orderOutput, CHANGE_LABELS, executionStatusLabel,
+  type CanvasEdge, inputHandleId, outputHandleId, orderInput, orderOutput, executionStatusLabel,
 } from './graphModel';
 
 export const GraphActions = createContext<{
@@ -147,10 +148,14 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
   const orderSource = {type: 'order', node: id} as const;
   const canSetOrder = !readOnly && actions.canTarget(orderTarget);
   const orderArmed = actions.armed?.type === 'order' && actions.armed.node === id;
-  const planned=useMemo(()=>nodeFacts(spec,data.application),[spec,data.application]);
+  const app=data.application || (state&&spec.kind==='computer'?'后台应用':undefined);
+  const planned=useMemo(()=>nodeFacts(spec,app),[spec,app]);
   const receipt=state?actions.runFacts?.get(id):undefined;
+  const progress=receipt?.applicationStep;
   const editable=!spec.kind&&!state&&!readOnly;
+  const ChangeIcon=diff==='added'?Plus:diff==='removed'?Minus:PencilLine;
   return <article data-testid={`task-${spec.id}`} data-purpose-graph-node={spec.id} data-purpose-parent={parent}
+    data-change={diff}
     data-operation={'tool' in spec ? spec.tool : spec.kind}
     data-execution-state={state} data-paused-plan={pausedMarks&&[...pausedMarks].join(' ')} className={
       `purpose-card${selected ? ' selected' : ''}${details?.expanded ? ' expanded' : ''}${diff ? ` preview-${diff}` : ''}${canSetOrder ? ' order-target' : ''}${problem ? ' has-problem' : ''}`
@@ -172,14 +177,17 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
     </div>
     {(inputs.length > 0 || outputs.length > 0) && <div className="purpose-ports">
       <div>{inputs.map(port => <PortRow key={port.name} port={port} id={id} title={title} direction="in" removable={diff === 'removed'} />)}</div>
-      <div>{outputs.map(port => <PortRow key={port.name} port={port} id={id} title={title} direction="out" removable={diff === 'removed'} />)}</div>
+      <div>{outputs.map(port => <PortRow key={port.name} port={progress?.readback&&port.name==='path'?{...port,label:'核验结果'}:port}
+        id={id} title={title} direction="out" removable={diff === 'removed'} />)}</div>
     </div>}
-    <CardFacts planned={planned} receipt={receipt}/>
+    <CardFacts planned={progress?.phase&&state==='RUNNING'?[{label:'进度',value:progress.phase}]:planned} receipt={receipt}/>
     {editable&&actions.parameters(id)}
     <div className="purpose-card-footer">
+      {diff && <span className={`purpose-preview-chip ${diff}`}><ChangeIcon size={13} aria-hidden="true"/>{CHANGE_LABELS[diff]}</span>}
       {details && <StepControls id={spec.id} title={title} steps={details.steps} expanded={details.expanded} onToggle={details.toggle} />}
       {state && <TaskStatus state={state} title={title}/>}
       {pausedMarks && [...pausedMarks].map(mark=>{
+        if(diff&&mark==='changed')return null;
         const MarkIcon=pausedMarkIcons[mark];
         return <span key={mark} className="paused-plan-mark" data-plan-mark={mark}>
           <MarkIcon size={12} aria-hidden="true"/>{PAUSED_PLAN_MARKS[mark]}
@@ -190,7 +198,6 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
       {details?.busy && <LoaderCircle size={13} className="spin" aria-label={details.busy} />}
       {!details?.expanded && details?.plan && !details.busy && <button type="button" className="purpose-text-button nodrag nopan nokey"
         onClick={event => {event.stopPropagation(); details.plan?.();}}>AI 生成步骤</button>}
-      {diff && <span className={`purpose-preview-chip ${diff}`}>{CHANGE_LABELS[diff]}</span>}
       {actions.tails.has(id) && actions.onInsert && !readOnly && <button type="button" className="purpose-icon-button nodrag nopan nokey"
         aria-label={`在「${title}」后添加节点`} onClick={event => {event.stopPropagation(); actions.onInsert?.(id);}}><Plus size={14} /></button>}
     </div>
@@ -205,7 +212,7 @@ function GraphEdge({id, source, target, sourceX, sourceY, targetX, targetY, sour
       ?sourceX+(targetX-sourceX)*(data?.type==='order' ? .31 : .69):undefined;
   const [stepPath, labelX, labelY] = getSmoothStepPath({sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,centerX,
     borderRadius: 12, offset: data?.type === 'order' ? 27 : 16});
-  const path=data?.viaY===undefined?stepPath:deliveryPath(sourceX,sourceY,targetX,targetY,data.viaY);
+  const path=data?.viaY===undefined?stepPath:bypassPath(sourceX,sourceY,targetX,targetY,data.viaY,data.type==='order');
   const insert=data?.type==='order'&&!data.boundary&&!data.diff&&!data.group&&actions.onInsert;
   // A return edge can cross the next card's header. Keep the insert control on its outgoing elbow.
   const returning=data?.type==='order'&&sourceX>=targetX&&Math.abs(sourceY-targetY)>64;

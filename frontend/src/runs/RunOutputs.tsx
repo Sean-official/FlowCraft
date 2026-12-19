@@ -6,7 +6,7 @@ import {isFileBacked,outputContent} from '../workflows/legacy/outputs';
 import {purposeOutputs} from '../workflows/purpose/operationCatalog';
 import {CONTENT_TYPES} from '../workflows/content';
 import type {ContentKind} from '../workflows/content';
-import {artifactFilename,isManagedArtifactPath,artifactDownloadName,resolveExecutionStep,purposeSourceLabel,runDateTime,runToolLabel,resultLocation} from './runLabels';
+import {artifactFilename,isManagedArtifactPath,artifactDownloadName,resolveExecutionStep,purposeExecutionLabel,purposeSourceLabel,runDateTime,runToolLabel,resultLocation} from './runLabels';
 import {purposeNodeTitle} from '../workflows/purpose/nodeLabels';
 import RunOutputValue from './RunOutputValue';
 
@@ -59,7 +59,8 @@ export default function RunOutputs({run,workflow,history,workspace,completedOnly
     const output=authored&&purposeOutputs(authored).find(port=>port.name==='path');
     const kind=output&&Object.hasOwn(CONTENT_TYPES,output.kind)?output.kind as ContentKind:outputContent(node,'path')||'file';
     const declared=workflow.deliverables?.find(item=>item.source.node===node.id&&item.source.output==='path');
-    const step=authored?purposeNodeTitle(authored):runToolLabel(node.tool);
+    const task=authored?.kind==='content'&&purposeExecutionLabel(run.purpose_document,run.purpose_trace,node.id);
+    const step=task||(authored?purposeNodeTitle(authored):runToolLabel(node.tool));
     const label=declared?.name||step;
     const sources=authored?.kind==='content'?Object.entries(value.provenance?.inputs||{}):[];
     const reused=run.nodes[node.id]==='SUCCEEDED'?run.reused_outputs?.[node.id]:undefined;

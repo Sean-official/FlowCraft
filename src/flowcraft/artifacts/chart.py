@@ -12,15 +12,24 @@ from PIL import Image, ImageDraw
 
 from flowcraft.artifacts.chart_renderer import MAX_PIE_HEIGHT, PIE_COLORS, chart_font, label_lines
 from flowcraft.artifacts.data_transform import read_data_table
-from flowcraft.artifacts.tables import resolve_column
-from flowcraft.execution.file_policy import Denied, Unsupported
+from flowcraft.artifacts.tables import AmbiguousColumn, resolve_column
+from flowcraft.execution.failures import tagged
+from flowcraft.execution.file_policy import Conflict, Denied, Unsupported
 from flowcraft.execution.process_environment import helper_environment
 
 
-def _chart_rows(suffix, raw, args, check, row_limit):
-    table = read_data_table(suffix, raw, args.get('record_mapping'), require_cached_values=True)
-    label_name = resolve_column(table.columns, args['label_column'])
-    value_name = resolve_column(table.columns, args['value_column'])
+def chart_series(table, args, check, *, pie):
+    """Verify every label and value without launching a renderer or writing any file."""
+    row_limit = len(PIE_COLORS) if pie else 64
+    try:
+        label_name = resolve_column(table.columns, args['label_column'])
+        value_name = resolve_column(table.columns, args['value_column'])
+    except AmbiguousColumn as error:
+        raise tagged(error, 'TABLE_COLUMN_AMBIGUOUS', field='source') from None
+    except Conflict as error:
+        raise tagged(error, 'TABLE_COLUMN_MISSING', field='source') from None
+    if pie and row_limit < len(table.rows) <= 64:
+        raise tagged(Denied('The pie chart cannot show this many categories'), 'PIE_DATA_LIMIT', field='chart_type')
     if label_name == value_name or not 1 <= len(table.rows) <= row_limit:
         raise Denied(f'Choose separate chart columns and one to {row_limit} rows; filter or group a larger table first')
     label_index, value_index = table.columns.index(label_name), table.columns.index(value_name)
@@ -41,12 +50,19 @@ def _chart_rows(suffix, raw, args, check, row_limit):
         if not label or len(label) > 160:
             raise Denied('Choose nonempty category labels up to 160 characters')
         rows.append((label, str(value), number))
+    if pie:
+        if any(number < 0 for _, _, number in rows) or not any(number > 0 for _, _, number in rows):
+            raise tagged(Denied('A pie chart requires nonnegative values and a positive total'),
+                         'PIE_DATA_LIMIT', field='chart_type')
+        if len({label for label, _, _ in rows}) != len(rows):
+            raise Denied('Group repeated categories before drawing a pie chart')
     title = args.get('title') or f'{value_name} · {label_name}'
     return title, rows
 
 
 def bar_chart(suffix, raw, args, *, limit, check):
-    title, rows = _chart_rows(suffix, raw, args, check, 64)
+    table = read_data_table(suffix, raw, args.get('record_mapping'), require_cached_values=True)
+    title, rows = chart_series(table, args, check, pie=False)
     font, heading = chart_font(19), chart_font(27)
     bars = [(label_lines(label, font, 280), value, number) for label, value, number in rows]
     title_lines = label_lines(title, heading, 1100)
@@ -93,11 +109,8 @@ def bar_chart(suffix, raw, args, *, limit, check):
 
 
 def pie_chart(suffix, raw, args, *, limit, check, directory):
-    title, rows = _chart_rows(suffix, raw, args, check, len(PIE_COLORS))
-    if any(number < 0 for _, _, number in rows) or not any(number > 0 for _, _, number in rows):
-        raise Denied('A pie chart requires nonnegative values and a positive total')
-    if len({label for label, _, _ in rows}) != len(rows):
-        raise Denied('Group repeated categories before drawing a pie chart')
+    table = read_data_table(suffix, raw, args.get('record_mapping'), require_cached_values=True)
+    title, rows = chart_series(table, args, check, pie=True)
     payload = json.dumps({'title': title, 'rows': [(label, value) for label, value, _ in rows]},
                          ensure_ascii=False).encode('utf-8')
     command = [sys.executable, '-I', str(Path(__file__).with_name('chart_renderer.py').resolve())]
@@ -105,14 +118,18 @@ def pie_chart(suffix, raw, args, *, limit, check, directory):
         source.write(payload)
         source.seek(0)
         check()
-        with subprocess.Popen(command, stdin=source, stdout=result, stderr=subprocess.DEVNULL, cwd=directory,
-                              env=helper_environment(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
+        try:
+            helper = subprocess.Popen(command, stdin=source, stdout=result, stderr=subprocess.DEVNULL, cwd=directory,
+                                      env=helper_environment(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (FileNotFoundError, PermissionError):
+            raise tagged(Unsupported('The pie renderer could not start'), 'PIE_RENDERER_UNAVAILABLE') from None
+        with helper as process:
             try:
                 deadline = monotonic() + 20
                 while process.poll() is None:
                     check()
                     if monotonic() >= deadline:
-                        raise Unsupported('The local chart renderer timed out')
+                        raise tagged(Unsupported('The local chart renderer timed out'), 'PIE_RENDERER_UNAVAILABLE')
                     try:
                         process.wait(timeout=.15)
                     except subprocess.TimeoutExpired:
@@ -124,7 +141,7 @@ def pie_chart(suffix, raw, args, *, limit, check, directory):
         if process.returncode == 2:
             raise Denied('The chart is too tall to read; choose shorter labels')
         if process.returncode:
-            raise Unsupported('The local chart renderer did not produce a result')
+            raise tagged(Unsupported('The local chart renderer did not produce a result'), 'PIE_RENDERER_UNAVAILABLE')
         result.seek(0)
         png = result.read(limit + 1)
     if not png or len(png) > limit:

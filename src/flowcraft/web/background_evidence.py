@@ -17,6 +17,7 @@ from fastapi import HTTPException, Path as RoutePath, Request, Response
 from flowcraft.computer import task_service as computer_task_cli
 from flowcraft.execution.file_policy import Conflict, CopyProposal, Denied
 from flowcraft.computer.artifact_handoff import ArtifactApplication
+from flowcraft.computer.artifact_task import live_approval
 from flowcraft.computer.diagnostic_stages import ACTION_STAGES, DECISION_STAGES, project_diagnostic
 from flowcraft.computer.session import safe
 from flowcraft.computer.protocol import DECISION_DENIALS, canonical_uuid, normalize_dispatch_receipt
@@ -39,6 +40,19 @@ _WINDOW_ADMISSION_STATES = {'OBSERVING', 'CONFIRMED', 'NO_VISIBLE_WINDOW', 'TASK
 _WINDOW_EVIDENCE = {'staged_input_caption', 'staged_input_text', 'staged_input_mdi_caption'}
 _READBACK_STATES = {'verified', 'not_observed', 'writing', 'invalid_format', 'changed_after_close',
                     'cleanup_unconfirmed', 'unconfirmed'}
+_RECOVERY_EVENTS = ('agent_observation_changed', 'agent_route_unavailable', 'agent_finish_not_confirmed')
+_EVENT_ACTIVITY = {
+    'observed': 'observe', 'frame_unavailable': 'wait', 'agent_waiting_for_frame': 'wait',
+    'condition_observed': 'wait', 'agent_step_observed': 'observe',
+    **dict.fromkeys(_RECOVERY_EVENTS, 'observe'),
+    'agent_model_reserved': 'decide', 'host_selection_proposed': 'decide',
+    'host_state_change_proposed': 'decide', 'host_button_relocated': 'decide', 'agent_image_requested': 'observe',
+    'host_dialog_action_selected': 'decide', 'agent_control_query_repeated': 'decide',
+    'approval_required': 'approval', 'approval_superseded': 'observe', 'agent_approval_resuming': 'act',
+    'action_started': 'act', 'action_verified': 'verify', 'agent_step_verified': 'verify',
+    'action_unknown': 'review', 'cancel_requested': 'cleanup', 'closed': 'cleanup',
+}
+_CORE_CLEANUP = ('worker_released', 'desktop_released', 'confirmed')
 NodeId = Annotated[str, RoutePath(pattern=_NODE)]
 
 
@@ -72,6 +86,20 @@ def _label(value):
     return None
 
 
+def _application_name(grant):
+    if grant is None:
+        return None
+    try:
+        name = ArtifactApplication.model_validate(grant).binding.name
+    except ValueError:
+        return None
+    if (not re.fullmatch(r"[\w .&+()'’-]{1,80}", name) or not name[0].isalnum() or name != name.strip()
+            or '..' in name or re.search(r'\.(?:exe|dll|cmd|bat|lnk|ps1|msi|com)$', name, re.I)
+            or re.search(r'[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', name, re.I)):
+        return None
+    return name
+
+
 @dataclass(frozen=True)
 class ChildEvidence:
     parent: Path
@@ -83,6 +111,9 @@ class ChildEvidence:
     route: dict
     requested: bool
     video_grant: tuple[str, str | None] | None = None
+    interface_check: dict | None = None
+    application_name: str | None = None
+    readback_only: bool | None = None
 
 
 def _child(runs_root, policy, run_id, node_id, job):
@@ -126,9 +157,12 @@ def _child(runs_root, policy, run_id, node_id, job):
         raise FileNotFoundError('No admitted artifact conversion route')
     if backend != 'background_cu':
         if requirement is not None:raise Conflict('An independent window observation requires the admitted child')
-        return ChildEvidence(parent, None, None, association, target, resource_key, route, False)
+        return ChildEvidence(parent, None, None, association, target, resource_key, route, False, readback_only=False)
     if handoff is None:
         handoff = _record(parent / 'artifact-handoffs' / (node_id + '.json'))
+    readback_only = handoff.get('readback_only', False)
+    if type(readback_only) is not bool or (readback_only and (target is not None or handoff.get('output_suffix') != '.json')):
+        raise Conflict('Readback evidence differs from the admitted artifact')
     if (handoff.get('verify_observation')!=requirement
             or handoff.get('video_check_sha256')!=registered.get('video_check_sha256')):
         raise Conflict('Window observation receipt differs from the frozen grant')
@@ -155,9 +189,20 @@ def _child(runs_root, policy, run_id, node_id, job):
                                 or request.get('provider') != handoff['provider']
                                 or request.get('task_sha256') != handoff['task_sha256']):
         raise Conflict('Child request differs from the parent handoff')
+    interface_check = None
+    if request is not None and readback_only:
+        visual = handoff.get('mode') == 'vision'
+        _, task_hash, task = computer_task_cli._task(child / 'task.json', visual=visual)
+        if task_hash != handoff['task_sha256'] or not task.expect:
+            raise Conflict('Terminal check differs from the admitted child task')
+        if visual:
+            interface_check = task.interface_check.model_dump()
     return ChildEvidence(parent, child, safe(child.parent.parent / 'sessions' / child_id), association,
                          target, resource_key, route, request is not None,
-                         (handoff['source_sha256'],handoff.get('video_check_sha256')) if requirement=='video_content' else None)
+                         video_grant=(handoff['source_sha256'], handoff.get('video_check_sha256'))
+                         if requirement == 'video_content' else None,
+                         interface_check=interface_check, application_name=_application_name(handoff.get('application')),
+                         readback_only=readback_only if request is not None or not readback_only else None)
 
 
 def _session_id(child):
@@ -296,6 +341,111 @@ def _capture_status(child):
     return None
 
 
+def _session_activity(child, in_flight):
+    event_kinds = (*_EVENT_ACTIVITY, 'agent_decision_validated', 'agent_stopped', 'approval_decided')
+    event_slots = ','.join('?' for _ in event_kinds)
+    pending_id = in_flight['id'] if in_flight else None
+    rows = _rows(child.session / 'computer.sqlite3',
+                 "SELECT kind, CASE kind WHEN 'agent_decision_validated' THEN json_extract(record,'$.action')"
+                 " WHEN 'agent_stopped' THEN json_extract(record,'$.state')"
+                 " WHEN 'closed' THEN json_type(record,'$.confirmed')"
+                 " WHEN 'approval_decided' THEN json_type(record,'$.allowed') END,"
+                 " CASE WHEN kind IN ('observed','frame_unavailable') AND ? IS NOT NULL THEN EXISTS ("
+                 " SELECT 1 FROM events AS started WHERE started.kind='action_started' AND started.id < recent.id"
+                 " AND json_extract(started.record,'$.action_id')=?) ELSE 0 END"
+                 f' FROM events AS recent WHERE kind IN ({event_slots}) ORDER BY id DESC LIMIT 1',
+                 (pending_id, pending_id, *event_kinds))
+    recovery_slots = ','.join('?' for _ in _RECOVERY_EVENTS)
+    (observations, recoveries), = _rows(child.session / 'computer.sqlite3',
+        "SELECT COUNT(CASE WHEN kind='observed' THEN 1 END),"
+        f" COUNT(CASE WHEN kind IN ({recovery_slots})"
+        " AND id < (SELECT MAX(id) FROM events WHERE kind='observed') THEN 1 END) FROM events",
+        _RECOVERY_EVENTS)
+    counts = {'observation_count': observations, 'recovery_count': recoveries}
+    # Expose only the latest completed decision's source, never the prompt,
+    # window labels or a reservation that may have failed before dispatch.
+    sources = _rows(child.session / 'computer.sqlite3',
+        "SELECT CASE WHEN kind='agent_decision_validated' THEN json_extract(record,'$.input_mode')"
+        " ELSE 'local' END FROM events WHERE kind IN ('agent_decision_validated',"
+        " 'host_selection_proposed','host_state_change_proposed','host_dialog_action_selected','host_button_relocated')"
+        " ORDER BY id DESC LIMIT 1")
+    if sources and sources[0][0] in ('local', 'controls', 'combined', 'screenshot'):
+        counts['decision_source'] = sources[0][0]
+    if not rows:
+        return None, counts
+    kind, detail, post_action = rows[0]
+    if post_action:
+        return 'verify', counts
+    if kind == 'agent_decision_validated':
+        return {'wait': 'wait', 'wait_for': 'wait', 'finish': 'verify'}.get(detail, 'decide'), counts
+    if kind == 'agent_stopped':
+        return {'NEEDS_APPROVAL': 'approval', 'UNKNOWN': 'review'}.get(detail, 'cleanup'), counts
+    if kind == 'closed' and detail == 'false':
+        return 'review', counts
+    if kind == 'approval_decided':
+        return ('act' if detail == 'true' else 'cleanup'), counts
+    return _EVENT_ACTIVITY[kind], counts
+
+
+def _activity(child, job, evidence, event_phase, in_flight):
+    state = evidence['state']
+    route = evidence['route']['state']
+    ledger = evidence['ledger_state']
+    cleanup = evidence['cleanup']
+    publication = evidence['publication']
+    node_state = job['nodes'].get(child.association['node_id'])
+    running = job['status'] in {'RUNNING', 'PAUSING', 'CANCELLING'}
+    closed = cleanup is not None and all(cleanup.get(key) is True for key in _CORE_CLEANUP)
+    if (any(value in {'UNKNOWN', 'UNCONFIRMED', 'NEEDS_REVIEW', 'INTERRUPTED'} for value in
+            (state, route, ledger, publication['state'], node_state)) or event_phase == 'review'
+            or any(row['state'] == 'UNKNOWN' for row in evidence['actions'])
+            or (cleanup and any(value is False for value in cleanup.values()))):
+        return 'review'
+    if in_flight:
+        if not running or state != 'RUNNING' or event_phase == 'cleanup':
+            return 'review'
+        receipt = in_flight.get('dispatch_receipt')
+        if receipt and any(message['state'] != 'queued' for message in receipt['messages']):
+            return 'review'
+        # A send receipt or a later observation starts verification. Only the
+        # independent effect check can change the persisted action to VERIFIED.
+        return 'verify' if event_phase == 'verify' or receipt else 'act'
+    if child.child is not None and route == 'VERIFIED' and state != 'SUCCEEDED':
+        return 'review'
+    if state == 'SUCCEEDED' and (ledger != 'CLEAR' or not closed):
+        return 'review'
+    if route == 'STOPPED' or publication['state'] in {'REJECTED', 'CANCELLED'}:
+        return 'stopped'
+    if child.child is not None and state in _CHILD_STATES - {'SUCCEEDED'}:
+        return 'stopped'
+    if publication['state'] == 'WAITING_APPROVAL':
+        return 'approval'
+    if child.child is None or state == 'SUCCEEDED':
+        if publication['artifact'] and publication['state'] in {'PUBLISHED', 'NOT_REQUESTED'}:
+            return 'complete'
+        if running:
+            return 'verify'
+        if node_state in {'FAILED', 'REJECTED', 'CANCELLED', 'BUDGET_EXCEEDED', 'SKIPPED'}:
+            return 'stopped'
+        return 'review'
+    if job['status'] in {'INTERRUPTED', 'NEEDS_REVIEW'}:
+        return 'review'
+    if not running:
+        if job['status'] in {'PAUSED', 'QUEUED'}:
+            return 'wait'
+        return 'review' if route == 'IN_FLIGHT' and child.requested else 'stopped'
+    if event_phase == 'cleanup':
+        return 'cleanup'
+    if (child.requested and job['status'] != 'CANCELLING'
+            and safe(child.child / 'pending-approval.json').is_file()):
+        pending = live_approval(child.parent, child.child.parent.parent)
+        if pending and all(pending.get(key) == child.association[key] for key in ('version', 'node_id', 'child_run_id')):
+            return 'approval'
+        if event_phase == 'approval':
+            return 'wait'
+    return event_phase or ('observe' if evidence.get('window_admission') or 'observation_count' in evidence else 'launch')
+
+
 def _project(child, policy, job):
     session_id = _session_id(child)
     report = _record(child.child / 'report.json', optional=True) if child.requested else None
@@ -352,18 +502,26 @@ def _project(child, policy, job):
                 window_admission['initial_surface'] = 'owned_modal'
     route = {key: _label(child.route.get(key)) for key in ('state', 'backend', 'reason', 'previous_backend')}
     capture_status = _capture_status(child) if session_id else None
-    return {**child.association, 'state': child_state, 'route': route,
+    in_flight = next((row for row in actions if row['state'] == 'IN_FLIGHT'), None)
+    event_phase, counts = _session_activity(child, in_flight) if session_id else (None, {})
+    evidence = {**child.association, 'state': child_state, 'route': route,
             'ledger_state': ledger_state if ledger_state in {'NOT_STARTED', 'CLEAR', 'UNKNOWN'} else None,
             'actions': actions, 'latest_frame_id': latest, 'cleanup': cleanup,
+            **counts,
+            **({'application_name': child.application_name} if child.application_name else {}),
+            **({'readback_only': child.readback_only} if child.readback_only is not None else {}),
+            **({'interface_check': child.interface_check} if child.interface_check else {}),
             **({'window_admission': window_admission} if window_admission else {}),
             **({'video_observation': _video_observation(child, child_state == 'SUCCEEDED' and ledger_state == 'CLEAR'
-                and all(cleanup[k] is True for k in ('worker_released', 'desktop_released', 'confirmed')))}
+                and all(cleanup[k] is True for k in _CORE_CLEANUP))}
                if child.video_grant else {}),
             **({'capture_status': capture_status} if capture_status else {}),
             **({'artifact_readback': readback_status} if readback_status else {}),
             **({'decision_stop': stop_reason} if stop_reason else {}),
             **({'failure_diagnostic': failure} if failure else {}),
             'publication': _publication(child, policy, job)}
+    evidence['activity'] = _activity(child, job, evidence, event_phase, in_flight)
+    return evidence
 
 
 def _frame(child, frame_id):

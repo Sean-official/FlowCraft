@@ -474,14 +474,16 @@ class ArtifactWindow:
         code = 'APPLICATION_STARTUP_DIALOG_VISIBLE' if observation['state']=='STARTUP_DIALOG_VISIBLE' else 'APPLICATION_NOT_READY'
         raise tagged(Conflict('A unique private task document was not confirmed'), code)
 
+    def _normal_close_binding(self, root):
+        import win32gui
+
+        return (root if win32gui.IsWindowEnabled(root.hwnd) else
+                active_owned_binding(root, self.api, ignore_independent_windows=True, pixels_only=self.pixels_only))
+
     def _close_target(self, window, attempts, deadline):
         import win32gui
 
         root = window.binding
-
-        def normal_close_binding():
-            return (root if win32gui.IsWindowEnabled(root.hwnd) else
-                    active_owned_binding(root, self.api, ignore_independent_windows=True, pixels_only=self.pixels_only))
 
         def check_task():
             self._check_window(window, include_output=self.root is not None, code='APPLICATION_NOT_READY',
@@ -489,7 +491,7 @@ class ArtifactWindow:
 
         try:
             check_task()
-            active = normal_close_binding()
+            active = self._normal_close_binding(root)
             thread = self._thread(active.hwnd)
             if thread is None or (active.hwnd, thread) in attempts:
                 return None
@@ -503,7 +505,7 @@ class ArtifactWindow:
         attempt = attempts[target] = {'hwnd': active.hwnd, 'thread_id': thread, 'posted': False}
         check_task()
         native.check()
-        if normal_close_binding() != active or self._thread(active.hwnd) != thread:
+        if self._normal_close_binding(root) != active or self._thread(active.hwnd) != thread:
             raise Conflict('Close target changed after the normal close intent')
         attempt['posted'] = None
         win32gui.PostMessage(active.hwnd, 0x10, 0, 0)  # WM_CLOSE

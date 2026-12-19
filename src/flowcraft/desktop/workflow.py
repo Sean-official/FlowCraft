@@ -15,14 +15,17 @@ from pydantic import Field, field_validator, model_validator
 from flowcraft.records import utc
 from flowcraft.execution.file_policy import Conflict, Denied, ReplayBlocked, Unsupported
 from flowcraft.computer.agent import (
-    NoProgress, _check_recovery_scope, _checkpoint_safe, _decide_action, _metrics, _record_control_query,
+    NoProgress, _check_recovery_scope, _checkpoint_safe, _decide_action, _record_control_query,
     _record_unavailable, _recovery_scope,
 )
 from flowcraft.computer.protocol import DECISION_DENIALS, LIST_FOCUS_UNCONFIRMED
+from flowcraft.computer.decision_evidence import DecisionEvidence
+from flowcraft.computer.button_recovery import ButtonRecovery
 from flowcraft.computer.session import NeedsApproval, ObservationChanged, UnavailablePreparation, safe, write_new
 from flowcraft.computer.task import TaskExpectation, expectation_result
 from flowcraft.records import json_digest as digest
 from flowcraft.execution.failures import failure_for
+from flowcraft.models.metering import public_metrics
 from flowcraft.models.gateway import ModelError
 from flowcraft.execution.control import BudgetExceeded, RunCancelled
 from flowcraft.models.schema import FrozenModel
@@ -138,7 +141,7 @@ def generate_plan(gateway, control, goal, application='VS Code'):
     answer, metrics = gateway.complete_json(prompt, schema=schema, system_prompt=PLAN_PROMPT, max_output_tokens=maximum)
     # Charge a completed but invalid response too. Never repeat an unknown request.
     control.complete_model(request_id, metrics,
-        {'response_digest': digest(answer), 'model_metrics': _metrics(metrics)})
+        {'response_digest': digest(answer), 'model_metrics': public_metrics(metrics)})
     result = PlanAnswer.model_validate(answer)
     if result.status != 'ready' or result.plan is None:
         raise Unsupported('该目标不适用于当前获准的桌面应用')
@@ -184,7 +187,8 @@ def run_desktop_plan(session, plan, resources, decider, *, presented, persist, m
             result['events'].append({'kind': kind, 'at': utc(), 'node_id': result['current_node'],
                                      'key': data['action']['key'], 'reason': data['verification'],
                                      'frame_id': data['before_frame_id']})
-        if kind in {'agent_observation_changed', 'agent_route_unavailable', 'agent_control_query_repeated'}:
+        if kind in {'agent_observation_changed', 'agent_route_unavailable', 'agent_control_query_repeated',
+                    'host_button_relocated'}:
             result['events'].append({'kind': kind, 'at': utc(), 'node_id': result['current_node'], **data})
         if kind in {'action_started', 'action_verified', 'action_unknown'}:
             row = {**data, 'node_id': result['current_node'], 'state':
@@ -216,12 +220,14 @@ def run_desktop_plan(session, plan, resources, decider, *, presented, persist, m
         skipped = set()
         recovery_scope = list_view = control_query = None
         unavailable = {}
+        evidence = DecisionEvidence()
+        buttons = ButtonRecovery()
         seen_queries = set()
         route_failed = False
         while True:
             result['phase'] = 'observing'
             if list_view is None and control_query is None:
-                frame = session.observe()
+                frame = buttons.frame(session) or session.observe()
                 seen_queries.clear()
             _check_recovery_scope(frame, recovery_scope)
             checks = {'ui': [expectation_result(frame.capture, c) for c in node.checks],
@@ -237,10 +243,13 @@ def run_desktop_plan(session, plan, resources, decider, *, presented, persist, m
             result['steps'] += 1
             result['phase'] = 'deciding'
             persist(result)
-            action = _decide_action(decider, session, frame, node.goal + '\n只完成当前业务节点，不提前执行后继任务。',
-                                    decision_history, step=result['steps'],
-                                    after_observation_change=recovery_scope is not None and not route_failed,
-                                    list_view=list_view, control_query=control_query, route_feedback=tuple(unavailable.values()))
+            action = buttons.take(session, frame, result['steps'])
+            if action is None:
+                action = _decide_action(decider, session, frame, node.goal + '\n只完成当前业务节点，不提前执行后继任务。',
+                                        decision_history, step=result['steps'],
+                                        after_observation_change=recovery_scope is not None and not route_failed,
+                                        list_view=list_view, control_query=control_query, route_feedback=tuple(unavailable.values()),
+                                        evidence=evidence)
             recovery_scope = list_view = control_query = None
             route_failed = False
             if action.action == 'inspect_list':
@@ -250,6 +259,10 @@ def run_desktop_plan(session, plan, resources, decider, *, presented, persist, m
                 control_query = _record_control_query(session, frame, action, seen_queries, node_result, result['steps'])
                 continue
             if action.action == 'blocked':
+                if evidence.request_image(session, frame, action, result['steps'], max_steps):
+                    recovery_scope = _recovery_scope(session, frame, Conflict('Window changed before visual clarification'))
+                    route_failed = True
+                    continue
                 node_result['stop_reason'] = action.text
                 session.event('agent_blocked', {'step':result['steps'], 'reason':action.text, 'frame_id':frame.frame_id})
                 raise NoProgress('Decision maker found no supported next step')
@@ -266,6 +279,7 @@ def run_desktop_plan(session, plan, resources, decider, *, presented, persist, m
                 continue
             except ObservationChanged as error:
                 recovery_scope = reobserve(frame, error)
+                buttons.after_refresh_change(session, frame, action)
                 continue
             result['phase'] = 'acting'
             persist(result)
@@ -283,6 +297,9 @@ def run_desktop_plan(session, plan, resources, decider, *, presented, persist, m
                 node_result['actions'].append(record['action_id'])
             if record['state'] == 'VERIFIED':
                 unavailable.clear()
+                if record.get('action_id'):
+                    evidence.verified_action()
+                    buttons.verified_action()
             summary = {'step': result['steps'], 'action': action.action, 'state': record['state'],
                        'backend': record['backend'], 'verification': record['verification']}
             if action.key is not None:

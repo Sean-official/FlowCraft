@@ -25,7 +25,7 @@ from flowcraft.models.schema import FrozenModel
 from flowcraft.records import json_digest
 from flowcraft.workflows.definition import WorkflowInvalid, WorkspaceFileInput
 from flowcraft.workflows.nodes.computer_artifact import BackgroundArtifactTask, PreferredArtifactTask
-from flowcraft.computer.artifact_task import VisualArtifactTask
+from flowcraft.computer.artifact_task import InterfaceCheck, VisualArtifactTask
 
 if TYPE_CHECKING:
     from flowcraft.workflows.purpose.definition import ComputerNodeSpec
@@ -98,7 +98,7 @@ class _ExpectedDigest(FrozenModel):
 
 class _VisualCapabilityEntry(_CapabilityEntry):
     visual: _VisualRegistration
-    verify: Literal['same_bytes', 'format'] | _ExpectedDigest
+    verify: Literal['same_bytes', 'format'] | _ExpectedDigest | InterfaceCheck
 
 
 class _CapabilityConfig(FrozenModel):
@@ -114,6 +114,7 @@ class VisualComputerCapability:
     reasoning_effort: Literal['low', 'medium', 'high'] = 'high'
     registration_sha256: str | None = None
     reviewed_sources: tuple[WorkspaceFileInput, ...] = ()
+    interface_check: InterfaceCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,11 @@ class ComputerCapability:
     def __post_init__(self):
         if (self.script is None) == (self.visual is None):
             raise ValueError('A computer capability needs exactly one execution strategy')
-        if self.verify is None and (self.visual is not None or self.output_kind != 'json' or self.output_suffix != '.json'):
-            raise ValueError('Terminal readback requires a scripted task and JSON output')
+        if self.visual and (self.visual.interface_check is not None) != (self.verify is None):
+            raise ValueError('A visual task needs exactly one file or interface verifier')
+        if self.verify is None and (self.output_kind != 'json' or self.output_suffix != '.json'
+                                    or self.application.screenshot_only or self.video_frame_check is not None):
+            raise ValueError('Terminal readback requires readable controls and a JSON receipt')
         if self.verify is None and self.preferred is not None:
             raise ValueError('A preferred application operation needs a shared artifact verifier')
         if self.visual is not None and not self.application.allow_synthetic_frames:
@@ -184,6 +188,7 @@ def bind_computer_tasks(
                 raise tagged(Denied('This task is outside the authorized synthetic visual scope'),
                              'GOAL_MODEL_AUTHORIZATION', node_id=node_id, field='task')
             task = VisualArtifactTask(goal=step.task, model=visual.model, max_steps=visual.max_steps,
+                                      interface_check=visual.interface_check,
                                       reasoning_effort=visual.reasoning_effort)
         tasks[node_id] = BackgroundArtifactTask(
             ARTIFACT_APPLICATION_HOST, task.model_copy(deep=True), capability.input_suffix, capability.output_suffix,
@@ -251,7 +256,8 @@ def _load_visual(entry, reviewed_sources):
 
     return VisualComputerCapability(model, _admit_authored_task, admit_input, registration.max_steps,
                                     registration.reasoning_effort, json_digest(identity),
-                                    reviewed_sources=reviewed_sources)
+                                    reviewed_sources=reviewed_sources,
+                                    interface_check=entry.verify if isinstance(entry.verify, InterfaceCheck) else None)
 
 
 def _registered_capability(entry, binding, *, reviewed_sources=()):

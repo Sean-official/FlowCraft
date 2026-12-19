@@ -3,21 +3,48 @@ import {ApiError,api} from '../../shared/api';
 import {errorFailure} from '../../shared/failures';
 import type {Failure} from '../../shared/failures';
 import {stable} from '../../shared/stable';
-import type {PausedPlanPreview,Run,RunCheckpoint} from '../../runs/types';
+import type {GoalReview,PausedPlanPreview,Run,RunCheckpoint} from '../../runs/types';
 import type {PausedSuggestionSource} from '../../runs/plan/pausedPlanScope';
 import type {CanvasLayout,SubflowLayout} from '../types';
-import type {PurposeWorkflowSpec} from '../purpose/types';
+import type {PurposeOperation,PurposeTrace,PurposeWorkflowSpec} from '../purpose/types';
 import {CanvasHistory} from './canvasHistory';
 import {emptyLayout,retainedPositions,retainedSubflows} from './editing';
 
 type Draft = RunCheckpoint & {workflow:PurposeWorkflowSpec;layout:CanvasLayout;runId:string};
 type Binding = Omit<Draft,'runId'>;
 type SuggestionInput = {node_id:string;instruction:string;local_only?:true};
-type Preview = PausedPlanPreview & {binding:Binding;requestId:string;suggestion?:PausedSuggestionSource};
+type Preview = PausedPlanPreview & {binding:Binding;requestId:string;suggestion?:PausedSuggestionSource;goalFix?:boolean};
 type Suggestion = Pick<Binding,'workflow'|'layout'> & {preview:PausedPlanPreview;previous_changes?:PausedPlanPreview['changes']};
 
 function samePause(run:Run|null,draft:Draft){
   return run?.run_id===draft.runId&&run.version===draft.version&&run.checkpoint_id===draft.checkpoint_id&&run.status==='PAUSED';
+}
+
+function correctedStep(workflow:PurposeWorkflowSpec,trace:PurposeTrace|undefined,review:GoalReview) {
+  const origin=trace?.steps[review.step];
+  if(!origin||!review.patch)return workflow;
+  const field=review.kind==='selection'?'selection':'rules';
+  const value=review.patch[field];
+  if(!value||review.kind==='match_once')return workflow;
+  const update=(step:PurposeOperation):PurposeOperation=>{
+    if(step.kind||step.tool!==(field==='rules'?'data.transform':'json.select')
+      ||!step.goal_checks?.some(goal=>goal.kind===review.kind))return step;
+    return {...step,inputs:{...step.inputs,[field]:value}};
+  };
+  return {...workflow,nodes:workflow.nodes.map(node=>{
+    if(node.id!==origin.node)return node;
+    if(node.kind==='purpose'&&node.subflow&&origin.step){
+      const port=review.input_port;
+      if(port){
+        const links=node.subflow.input_map.filter(m=>m.port===port);
+        if(links.length!==1||links[0].node!==origin.step||links[0].input!==field||!node.inputs[port])return node;
+        return {...node,inputs:{...node.inputs,[port]:{...node.inputs[port],value}}};
+      }
+      return {...node,subflow:{...node.subflow,
+        nodes:node.subflow.nodes.map(step=>step.id===origin.step?update(step):step)}};
+    }
+    return node.kind==='purpose'||origin.step?node:update(node);
+  })};
 }
 
 export function usePausedRunDraft(run:Run|null,reloadRun:(id:string)=>Promise<Run>,reportError:(error:unknown)=>void){
@@ -88,7 +115,7 @@ export function usePausedRunDraft(run:Run|null,reloadRun:(id:string)=>Promise<Ru
     if(preview?.suggestion)moveHistory('undo');
     else setPreview(null);
   };
-  const inspect=async(suggestion?:SuggestionInput)=>{
+  const inspect=async(suggestion?:SuggestionInput,goalFix?:string)=>{
     const previous=current.current;
     if(!previous||request.current)return;
     const {runId,...binding}=previous;
@@ -112,7 +139,8 @@ export function usePausedRunDraft(run:Run|null,reloadRun:(id:string)=>Promise<Ru
       }else{
         const result=await api<PausedPlanPreview>(endpoint+'preview',binding,controller.signal);
         if(!controller.signal.aborted&&current.current===previous){
-          setPreview({...result,binding,requestId:crypto.randomUUID()});
+          setPreview({...result,binding,requestId:crypto.randomUUID(),goalFix:!!goalFix,
+            suggestion:goalFix?{nodeId:goalFix,local:true}:undefined});
         }
       }
     }catch(error){
@@ -131,7 +159,7 @@ export function usePausedRunDraft(run:Run|null,reloadRun:(id:string)=>Promise<Ru
   };
   const apply=async()=>{
     const previous=current.current;
-    if(!previous||!preview||request.current)return null;
+    if(!previous||!preview||request.current||preview.goal_reviews?.length)return null;
     const {runId,...binding}=previous;
     if(stable(binding)!==stable(preview.binding))return null;
     const controller=new AbortController();
@@ -156,7 +184,15 @@ export function usePausedRunDraft(run:Run|null,reloadRun:(id:string)=>Promise<Ru
       if(request.current===controller){request.current=null;setPending(null);}
     }
   };
-  return {draft,preview,pending,failure,start,discard,change,movePositions,moveSubflow,moveViewport,moveHistory,closePreview,apply,
+  const previewGoalFix=()=>{
+    const review=run?.goal_review;
+    const id=review&&run?.purpose_trace?.steps[review.step]?.node;
+    if(!review||!id||!current.current||!run||!samePause(run,current.current))return;
+    if(change(workflow=>correctedStep(workflow,run.purpose_trace,review)))void inspect(undefined,id);
+    else setFailure({code:'GOAL_REPAIR_UNAVAILABLE',title:'无法直接应用建议',message:'无法定位对应步骤。',
+      next_step:'请核对这一步的处理参数和材料。'});
+  };
+  return {draft,preview,pending,failure,start,discard,change,movePositions,moveSubflow,moveViewport,moveHistory,closePreview,apply,previewGoalFix,
     check:()=>inspect(),suggest:(node_id:string,instruction:string,localOnly:boolean)=>
       inspect({node_id,instruction,local_only:localOnly?true:undefined}),
     canUndo:edits.current.canUndo,canRedo:edits.current.canRedo,

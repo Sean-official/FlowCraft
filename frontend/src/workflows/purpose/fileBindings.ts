@@ -31,11 +31,11 @@ function withFileInput(node: PurposeGraphNode, name: string | undefined, file: W
 
 /** Recheck node identity after the asynchronous file read so a late reply cannot overwrite a newer edit. */
 export function applyFileBinding(graph: PurposeWorkflowSpec, target: ReturnType<typeof resolveFileTarget>,
-  file: WorkspaceFileInput): {workflow: PurposeWorkflowSpec; selected?: string} {
+  file: WorkspaceFileInput, baseline?:PurposeWorkflowSpec): {workflow: PurposeWorkflowSpec; selected?: string} {
   const {node, parent, input} = target;
   if (target.needsPort) return {workflow: graph};
   if (!node) {
-    const id = nextName('purpose', graph.nodes.map(item => item.id));
+    const id = nextName('purpose', [...graph.nodes,...(baseline?.nodes??[])].map(item => item.id));
     return {workflow: {...graph, nodes: [...graph.nodes, newPurposeNode(id, '', file)]}, selected: id};
   }
   const updated = withFileInput(node, input, file);

@@ -75,6 +75,52 @@ def admit(policy, task, source, fingerprint=FINGERPRINT):
     )
 
 
+def test_terminal_workflow_preserves_reviewed_grant_and_delivers_only_verified_receipt(registered, tmp_path, monkeypatch):
+    from flowcraft.computer import task_service
+    from flowcraft.computer.artifact_handoff import admit_artifact_application
+    from flowcraft.computer.session import write_new
+    from flowcraft.computer.task import terminal_checks
+    from flowcraft.computer.protocol import Control
+    from flowcraft.workflows.purpose.definition import validate_purpose_editor
+    from flowcraft.workflows.runner import run_workflow
+
+    store, policy, original = registered
+    body = {'application': {'id': original.binding.id}, 'sources': original.sources, 'output_format': 'json',
+            'interface_check': {'label': '月报', 'state': 'selected'}, 'allow_synthetic_frames': True}
+    grant = store.register(desktop_environments.DesktopEnvironmentRequest.model_validate(body))
+    step = {'id':'select', 'kind':'computer', 'capability':grant.id, 'task':'选中月报',
+            'inputs':{'source':{'path':SOURCE, 'sha256':FINGERPRINT}}, 'output':{'kind':'json','format':'json'}}
+    spec = validate_purpose_editor(dict(schema_version=5, name='核对选中状态', nodes=[step], order=[], bindings=[],
+                                       deliverables=[{'name':'核验记录', 'source':{'node':'select','output':'path'}}]))
+    seen = []
+
+    def supervisor(path, sha, provider, *, run_id, parent_control, handoff):
+        seen.append(handoff)
+        assert handoff['mode']=='vision' and handoff['readback_only'] is True and handoff['target'] is None
+        write_new(path.parent / 'request.json', {'artifact_handoff': handoff})
+        application, _ = admit_artifact_application(path.parent)
+        assert application.binding == original.binding
+        _, actual, task = task_service._task(path, visual=True)
+        assert actual == sha and task.interface_check == grant.interface_check
+        item = Control('row', 'listitem', '月报', (2, 2, 30, 20), selected=True)
+        frame = SimpleNamespace(frame_id=str(uuid4()), capture=SimpleNamespace(controls=[item], private={}))
+        return dict(state='SUCCEEDED', passed=True, artifact_state='PASSED', cleanup={'confirmed':True},
+                    worker_released=True, desktop_released=True, session_ledger={'state':'CLEAR','verified_count':1},
+                    task=dict(state='SUCCEEDED', verified_actions=1, latest_frame_id=frame.frame_id,
+                              checks=terminal_checks(frame,task.expect)))
+
+    monkeypatch.setattr(task_service, '_directory', lambda uid: tmp_path / uid)
+    monkeypatch.setattr(task_service, '_run', supervisor)
+    report, directory = run_workflow(spec, policy.root, tmp_path / 'runs', computer_authorized=True,
+                                     computer_capabilities=store.capabilities())
+    assert report['status']=='SUCCEEDED', (report.get('failure'),len(seen))
+    assert len(seen)==1 and seen[0]['registration_sha256']==grant.capability().visual.registration_sha256
+    receipt = policy.bound(report['outputs']['select']['path'])
+    assert receipt.is_relative_to(policy.root / '.flowcraft-artifacts' / directory.name)
+    assert json.loads(receipt.read_bytes())['checks'][0]['conditions']=={'selected':True}
+    assert (policy.root / SOURCE).read_bytes()==CONTENT
+
+
 def test_registered_visual_task_uses_the_reviewed_workspace_path(registered, routes):
     store, policy, environment = registered
     task, admission = artifact_task(store.capabilities(), environment.id)

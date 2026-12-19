@@ -4,17 +4,33 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from flowcraft.artifacts.data_transform import DATA_TOOLS
+from flowcraft.artifacts.data_transform import DATA_TOOLS, DATA_TRANSFORM
 from flowcraft.artifacts.json_selection import JSON_SELECT
 from flowcraft.execution.file_policy import Conflict
 from flowcraft.workflows.definition import (FIXED_FILE_KINDS, TOOLS, EdgeSpec, NodeSpec, OutputRef,
                                          RevisedExecutionSpec, ValidatedWorkflow, WorkflowInvalid, resolve_inputs)
 from flowcraft.workflows.replanning.table_routes import (TABLE_TOOL_ALTERNATIVES, TableRouteDecision,
                                                        can_replace_table_tool, propose_table_route)
+from flowcraft.workflows.replanning.column_routes import COLUMN_BINDING, COLUMN_FAILURES, column_options, rebind_column
+from flowcraft.workflows.replanning.chart_routes import BAR_CHART, CHART_FAILURES, as_bar_chart, trial_bar_chart
+from flowcraft.workflows.replanning.scope import downstream, local_change_allowed, repair_scope
+from flowcraft.workflows.replanning import pagination
 
 
 LEGACY_STRATEGY = 'native-evidence-v1'
-STRATEGY = 'native-evidence-v2'
+TABLE_STRATEGY = 'native-evidence-v2'
+COLUMN_STRATEGY = 'native-evidence-v3'
+STRATEGY = 'native-evidence-v4'
+
+
+def supports_columns(manifest):
+    return manifest.get('adaptive_planning') in (COLUMN_STRATEGY, STRATEGY)
+
+
+def repairable_failure(manifest, code):
+    return (code in {'DATA_INPUT_INVALID', 'PUBLIC_WEB_COVERAGE'}
+            or supports_columns(manifest) and code in COLUMN_FAILURES
+            or manifest.get('adaptive_planning') == STRATEGY and code in CHART_FAILURES)
 
 
 @dataclass
@@ -29,8 +45,9 @@ class PendingBranches:
 
 
 @dataclass
-class DeclinedArchive:
+class DeclinedRepair:
     node_id: str
+    kind: str
 
 
 class PlanDecisionRequired(Exception):
@@ -38,7 +55,7 @@ class PlanDecisionRequired(Exception):
 
 
 def enabled(manifest):
-    return manifest.get('adaptive_planning') in (LEGACY_STRATEGY, STRATEGY)
+    return manifest.get('adaptive_planning') in (LEGACY_STRATEGY, TABLE_STRATEGY) or supports_columns(manifest)
 
 
 def load_history(control, manifest):
@@ -55,6 +72,10 @@ def load_history(control, manifest):
         raise Conflict('The run and its bound revision strategy differ')
     if journal['base'] != manifest['version']:
         raise Conflict('The plan revisions belong to a different execution')
+    if not supports_columns(manifest) and any(row['method'] == COLUMN_BINDING for row in journal['entries']):
+        raise Conflict('Column repair was not admitted for this run')
+    if marker != STRATEGY and any(row['method'] in (BAR_CHART, pagination.METHOD) for row in journal['entries']):
+        raise Conflict('This operation change was not admitted for the run')
     return journal['entries']
 
 
@@ -80,13 +101,22 @@ def verify_revision_boundary(spec, snapshot, step, added_steps=()):
         raise Conflict('The plan adjustment does not match an unfinished step at the checkpoint')
 
 
-def _replace_step(spec, node_id, replacement, prerequisite):
+def _replace_step(spec, node_id, replacement, prerequisite, *, column_change=None, bar_chart=False):
     original = next((node for node in spec.nodes if node.id == node_id), None)
     if not isinstance(original, NodeSpec) or replacement.id != node_id:
         raise Conflict('A revised step must keep its original identity')
     if replacement.inputs.get('target') != original.inputs.get('target'):
         raise Conflict('A plan revision cannot change the publication target')
-    if replacement.tool != original.tool:
+    if bar_chart:
+        if prerequisite is not None or as_bar_chart(spec, original) != replacement:
+            raise Conflict('The repair must only change the chart type')
+    elif column_change is not None:
+        if prerequisite is not None or rebind_column(original, *column_change) != replacement:
+            raise Conflict('The repair must only change the confirmed source column')
+        affected = downstream(spec, [node_id])
+        if any(not local_change_allowed(node) for node in spec.nodes if node.id in affected):
+            raise Conflict('A dependent step requires separate authorization')
+    elif replacement.tool != original.tool:
         if (TABLE_TOOL_ALTERNATIVES.get(original.tool) != replacement.tool or prerequisite is not None
                 or not can_replace_table_tool(original)):
             raise Conflict('The tool has no admitted replacement for this revision')
@@ -131,7 +161,37 @@ def apply_route(spec, row):
         raise Conflict('The saved revision has an invalid step') from None
     if row['added_steps'] != ([prerequisite.id] if prerequisite else []):
         raise Conflict('The saved revision has an inconsistent list of inserted steps')
-    return _replace_step(spec, row['node_id'], replacement, prerequisite)
+    column_change = (row.get('requested_column'), row.get('selected')) if row['method'] == COLUMN_BINDING else None
+    if row['method'] == BAR_CHART and row.get('selected') != 'bar':
+        raise Conflict('Missing confirmation of the chart type')
+    if row['method'] == pagination.METHOD and (row.get('selected') != pagination.USE_PAGE
+            or replacement.tool != 'browser.collect' or prerequisite is not None):
+        raise Conflict('The page must be approved for the original collection step')
+    return _replace_step(spec, row['node_id'], replacement, prerequisite, column_change=column_change,
+                         bar_chart=row['method'] == BAR_CHART)
+
+
+def _can_refine(routes, step, method):
+    """Only advance from a structural repair to a binding, or a binding to presentation."""
+    previous = routes.get(step, ())
+    if not previous:
+        return True
+    if len(previous) != 1:
+        return False
+    row, = previous
+    if method == BAR_CHART:
+        return row['method'] == COLUMN_BINDING and row['replacement']['tool'] == 'data.chart'
+    if method != COLUMN_BINDING:
+        return False
+    return (row['method'] in {DATA_TRANSFORM, JSON_SELECT} and row['replacement']['tool'] == DATA_TRANSFORM
+            and bool(row['prerequisite'] or row['replacement']['inputs'].get('record_mapping')))
+
+
+def _remember_route(routes, row):
+    step = row['node_id']
+    if not _can_refine(routes, step, row['method']):
+        raise Conflict('An adopted plan repair cannot repeat or replace another choice')
+    routes[step] = (*routes.get(step, ()), row)
 
 
 def active_routes(history):
@@ -140,7 +200,7 @@ def active_routes(history):
         if row['method'] == 'manual_edit':
             routes = {step: routes[step] for step in row['edit']['carry']}
         else:
-            routes[row['node_id']] = row
+            _remember_route(routes, row)
     return routes
 
 
@@ -148,14 +208,14 @@ def rebuild_execution_graph(base, history):
     spec = base
     routes = {}
     for index, row in enumerate(history, 1):
-        if row['revision'] != index or row['parent'] != spec.digest or row['node_id'] in routes:
+        if row['revision'] != index or row['parent'] != spec.digest:
             raise Conflict('The plan revision chain is inconsistent')
         if row['method'] == 'manual_edit':
             from flowcraft.workflows.paused_edit import replay_edit
             spec, routes = replay_edit(spec, row, routes)
         else:
+            _remember_route(routes, row)
             spec = apply_route(spec, row)
-            routes[row['node_id']] = row
         if spec.digest != row['version']:
             raise Conflict('The saved plan revision changed')
     return spec
@@ -163,26 +223,27 @@ def rebuild_execution_graph(base, history):
 
 def summarize_history(history):
     fields = ('revision', 'node_id', 'method', 'reason', 'added_steps', 'checkpoint_id', 'evidence_sha256', 'version',
-              'previous_tool', 'replacement_tool')
+              'previous_tool', 'replacement_tool', 'requested_column', 'repair_scope')
     active = active_routes(history)
     summary = []
     for row in history:
         item = {key: row[key] for key in (*fields, 'selected') if key in row}
         if row['method'] == 'manual_edit':
             item['invalidated_steps'] = row['edit']['invalidated_steps']
-        if row['method'] != 'manual_edit' and active.get(row['node_id']) is not row:
+        if row['method'] != 'manual_edit' and not any(row is item for item in active.get(row['node_id'], ())):
             item['superseded'] = True
         summary.append(item)
     return summary
 
 
 def accepts_choice(decision, choice):
-    return choice in (decision.get('options') or ()) or (decision.get('kind') == 'browser_archive'
-                                                        and choice == decision.get('decline_option'))
+    return isinstance(choice, str) and (choice in (decision.get('options') or ())
+            or decision.get('kind') in ('browser_archive', 'browser_page', 'chart_type')
+            and choice == decision.get('decline_option'))
 
 
 def _commit_revision(control, manifest, history, snapshot, checked, parent, replacement, prerequisite, *,
-                     method, reason, evidence_sha256, choice, previous_tool=None):
+                     method, reason, evidence_sha256, choice, previous_tool=None, requested_column=None):
     row = {'revision': len(history) + 1, 'node_id': replacement.id, 'reason': reason,
            'method': method, 'added_steps': [prerequisite.id] if prerequisite else [],
            'checkpoint_id': snapshot.config['configurable']['checkpoint_id'],
@@ -193,6 +254,12 @@ def _commit_revision(control, manifest, history, snapshot, checked, parent, repl
         row.update(previous_tool=previous_tool, replacement_tool=replacement.tool)
     if choice is not None:
         row['selected'] = choice
+    if requested_column is not None:
+        row['requested_column'] = requested_column
+    if supports_columns(manifest):
+        row['repair_scope'] = repair_scope(checked.spec, snapshot.values['completed'], replacement.id)
+        # An inserted prerequisite is part of the repair, not an independent branch.
+        row['repair_scope']['independent'] -= len(row['added_steps'])
     current = [*history, row]
     with control.db() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -204,6 +271,40 @@ def _commit_revision(control, manifest, history, snapshot, checked, parent, repl
         db.execute("UPDATE settings SET value=? WHERE key='plan_revisions'",
                    (json.dumps({**old, 'entries': current}, ensure_ascii=False),))
     return AdoptedRevision(checked, current)
+
+
+def _browser_page_revision(validated, control, manifest, snapshot, step, history, validate, *, decision, choice):
+    from flowcraft.records import json_digest
+    from flowcraft.workflows.web_collection import _state_key
+
+    if (manifest.get('adaptive_planning') != STRATEGY
+            or manifest.get('browser_page_strategy') != pagination.STRATEGY
+            or not pagination.eligible(validated.inputs[step]) or step in active_routes(history)):
+        return None
+    state = json.loads(control.setting(_state_key(step)) or '{}')
+    offer = pagination.stopped_offer(control, step, state)
+    if not offer:
+        if choice is not None:
+            raise Conflict('The observed page is no longer available')
+        return None
+    digest = json_digest(offer)
+    preview = {'node_id': step, 'kind': 'browser_page', 'evidence_sha256': digest,
+               'page_number': offer['page'], 'page_count': offer['pages'],
+               'collected': offer['retained'], 'total': offer['total'],
+               'options': [pagination.USE_PAGE], 'decline_option': pagination.DECLINE_PAGE}
+    if choice is None:
+        return {**preview, 'reason': f'「下一页」链接已失效。同一列表还提供了第 {offer["page"]} 页的直接入口。'}
+    if not decision or any(decision.get(k) != v for k, v in preview.items()):
+        raise Conflict('Page or retained records changed since the review')
+    if choice == pagination.DECLINE_PAGE:
+        return DeclinedRepair(step, preview['kind'])
+    if choice != pagination.USE_PAGE:
+        raise Conflict('The observed page was not selected')
+    node = next(n for n in validated.spec.nodes if n.id == step)
+    checked = validate(_replace_step(validated.spec, step, node, None))
+    return _commit_revision(control, manifest, history, snapshot, checked, validated.spec.digest, node, None,
+                            method=pagination.METHOD, evidence_sha256=digest, choice=choice,
+                            reason=f'经确认，保留已采集的 {offer["retained"]} 条记录，从第 {offer["page"]} 页继续。')
 
 
 def _browser_archive_revision(validated, control, manifest, snapshot, step, history, validate, *, decision, choice):
@@ -227,7 +328,7 @@ def _browser_archive_revision(validated, control, manifest, snapshot, step, hist
             or decision.get('evidence_sha256') != digest):
         raise Conflict('The observed archive changed')
     if choice == DECLINE_OBSERVED_ARCHIVE:
-        return DeclinedArchive(step)
+        return DeclinedRepair(step, 'browser_archive')
     if choice != USE_OBSERVED_ARCHIVE:
         raise Conflict('The archive choice is unavailable')
     revised = validate(_replace_step(validated.spec, step, node, None))
@@ -236,30 +337,113 @@ def _browser_archive_revision(validated, control, manifest, snapshot, step, hist
                             evidence_sha256=digest, choice=choice)
 
 
+def _column_revision(spec, original, source, expected_sha256, policy, control, manifest, snapshot,
+                     history, validate, decision, choice):
+    affected = downstream(spec, [original.id])
+    if any(not local_change_allowed(node) for node in spec.nodes if node.id in affected):
+        return None
+    proposal = column_options(spec, original, source=source, expected_sha256=expected_sha256,
+                              max_bytes=policy.max_bytes, check=control.check)
+    if proposal is None:
+        if choice is not None:
+            raise Conflict('No compatible column is available')
+        return None
+    if choice is None:
+        return {'kind': COLUMN_BINDING, 'node_id': original.id, 'evidence_sha256': expected_sha256,
+                'requested_column': proposal.requested, 'column_usage': proposal.usage,
+                'checked_steps': list(proposal.checked_steps), 'downstream_rejections': proposal.downstream_rejections,
+                'reason': f'{proposal.usage}需要的「{proposal.requested}」无法唯一匹配。请确认应使用哪一列。',
+                'options': list(proposal.replacements)}
+    if (not decision or decision.get('kind') != COLUMN_BINDING or decision.get('node_id') != original.id
+            or decision.get('requested_column') != proposal.requested
+            or decision.get('evidence_sha256') != expected_sha256
+            or choice not in decision.get('options', ()) or choice not in proposal.replacements):
+        raise Conflict('The chosen column no longer matches the admitted step and source')
+    replacement = proposal.replacements[choice]
+    revision = _replace_step(spec, original.id, replacement, None, column_change=(proposal.requested, choice))
+    try:
+        checked = validate(revision)
+    except WorkflowInvalid:
+        raise Conflict('The selected column is incompatible with the admitted plan') from None
+    return _commit_revision(control, manifest, history, snapshot, checked, spec.digest, replacement, None,
+                            method=COLUMN_BINDING, requested_column=proposal.requested,
+                            reason=f'经确认，{proposal.usage}使用「{choice}」代替「{proposal.requested}」。',
+                            evidence_sha256=expected_sha256, choice=choice)
+
+
+def _chart_revision(spec, original, source, args, policy, control, manifest, snapshot, history, validate,
+                    failure, decision, choice):
+    replacement = trial_bar_chart(spec, original, source, args, max_bytes=policy.max_bytes, check=control.check)
+    if replacement is None:
+        if choice is not None:
+            raise Conflict('No verified replacement chart is available')
+        return None
+    reason = ('饼图绘制工具不可用。' if failure['code'] == 'PIE_RENDERER_UNAVAILABLE'
+              else '分类过多或数值不符合饼图要求。')
+    offer = {'kind': 'chart_type', 'node_id': original.id, 'evidence_sha256': args['expected_sha256'],
+             'reason': reason + '已在本机试绘条形图，是否改用这种方式展示原数据？',
+             'options': ['bar'], 'decline_option': 'decline_chart'}
+    if choice is None:
+        return offer
+    if not decision or any(decision.get(k) != v for k, v in offer.items() if k != 'reason'):
+        raise Conflict('The proposed chart is no longer current')
+    if choice == offer['decline_option']:
+        return DeclinedRepair(original.id, offer['kind'])
+    if choice != 'bar':
+        raise Conflict('Only a bar chart is available for this change')
+    try:
+        checked = validate(_replace_step(spec, original.id, replacement, None, bar_chart=True))
+    except WorkflowInvalid:
+        raise Conflict('The selected chart is incompatible with the admitted plan') from None
+    return _commit_revision(control, manifest, history, snapshot, checked, spec.digest, replacement, None,
+                            method=BAR_CHART, reason=reason + '经确认改绘条形图，保留分类、原始数值和保存位置。',
+                            evidence_sha256=args['expected_sha256'], choice=choice)
+
+
 def resolve_plan_change(validated, policy, control, manifest, snapshot, failure, history, validate, *, decision=None, choice=None):
     """Run only between actions, after the caller checks the run's side-effect ledgers."""
     if not failure or len(snapshot.next) != 1:
         return None
     step, = snapshot.next
     verify_revision_boundary(validated.spec, snapshot, step)
+    if failure.get('node_id', step) != step:
+        return None
     if failure['code'] == 'PUBLIC_WEB_COVERAGE':
+        page = _browser_page_revision(validated, control, manifest, snapshot, step, history, validate,
+                                      decision=decision, choice=choice)
+        if page is not None:
+            return page
         revision = _browser_archive_revision(validated, control, manifest, snapshot, step, history, validate,
                                              decision=decision, choice=choice)
         return revision or {'node_id': step, 'reason': '已有网页记录可以核对，但来源覆盖或排名尚未证实。请查看采集记录，补充可验证的来源或修订交付范围。', 'options': []}
-    if failure['code'] != 'DATA_INPUT_INVALID' or step in active_routes(history):
+    column_failure = supports_columns(manifest) and failure['code'] in COLUMN_FAILURES
+    chart_failure = manifest['adaptive_planning'] == STRATEGY and failure['code'] in CHART_FAILURES
+    method = BAR_CHART if chart_failure else COLUMN_BINDING if column_failure else None
+    if (not method and failure['code'] != 'DATA_INPUT_INVALID'
+            or not _can_refine(active_routes(history), step, method)):
         return None
     nodes = {node.id: node for node in validated.spec.nodes}
     original = nodes[step]
+    if not isinstance(original, NodeSpec):
+        return None
     args = resolve_inputs(validated.inputs[step], snapshot.values['outputs'], nodes=nodes)
     if not args.get('source') or not args.get('expected_sha256'):
         return None
     source = (policy.bound(args['source']) if isinstance(validated.inputs[step].source, OutputRef)
               else policy.scoped(args['source']))
+    if chart_failure:
+        return _chart_revision(validated.spec, original, source, args, policy, control, manifest, snapshot,
+                               history, validate, failure, decision, choice)
+    if column_failure:
+        return _column_revision(validated.spec, original, source, args['expected_sha256'], policy,
+                                control, manifest, snapshot, history, validate, decision, choice)
     proposal = propose_table_route(original, failure, source=source,
                              expected_sha256=args['expected_sha256'], max_bytes=policy.max_bytes,
                              occupied_ids=nodes.keys(), check=control.check, choice=choice,
                              review_plan_changes=manifest['purpose_workflow'].get('review_plan_changes', False),
-                             replace_tool=manifest['adaptive_planning'] == STRATEGY)
+                             replace_tool=(not manifest['purpose_workflow'].get('goal_checks', {}).get(step)
+                                           and (manifest['adaptive_planning'] == TABLE_STRATEGY
+                                                or supports_columns(manifest))))
     if proposal is None:
         if choice is not None:
             raise Conflict('The selected route is no longer available')

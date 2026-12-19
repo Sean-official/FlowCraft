@@ -15,6 +15,7 @@ import uuid
 from flowcraft.execution.file_policy import Conflict
 from flowcraft.diagnostics.background_probe import Process
 from flowcraft.computer.records import read_record
+from flowcraft.diagnostics.controls_fixture import COMBO_ID, CONTROLS_MODE, MODAL_TITLE
 from flowcraft.diagnostics.winforms_fixture import assert_private_desktop, checked_directory
 from flowcraft.computer.window_messages import NativeWindow, WindowBinding
 from flowcraft.records import durable_json
@@ -55,7 +56,7 @@ def fixture_policy(ready):
     return policy
 
 
-def close_picker_fixture(binding, directory):
+def close_picker_fixture(binding, directory, *, mode=None):
     """Dismiss only a proven owned dialog and then the generated fixture itself."""
     import win32gui
     from flowcraft.computer.hosts.session_host import active_owned_binding, settled_owned_binding
@@ -67,8 +68,9 @@ def close_picker_fixture(binding, directory):
     if not win32gui.IsWindowEnabled(binding.hwnd):
         modal = settled_owned_binding(lambda: active_owned_binding(binding, api), root.check, timeout=4)
         if (modal.hwnd == binding.hwnd or win32gui.GetClassName(modal.hwnd) != '#32770'
-                or win32gui.GetWindow(modal.hwnd, 4) != binding.hwnd):
-            raise Conflict('Cannot prove the synthetic file dialog owner')
+                or win32gui.GetWindow(modal.hwnd, 4) != binding.hwnd
+                or mode == CONTROLS_MODE and win32gui.GetWindowText(modal.hwnd) != MODAL_TITLE):
+            raise Conflict('Cannot prove the synthetic dialog owner')
         write_new(directory / 'picker-close-intent.json', {'hwnd':modal.hwnd, 'pid':binding.pid})
         NativeWindow(modal).check()
         if active_owned_binding(binding, api) != modal:
@@ -105,7 +107,7 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable, *, fil
     fixture = PROJECT_ROOT / ".runtime/background-cu" / case_id / "fixture"
     fixture.mkdir(parents=True)
     fixture = checked_directory(fixture)
-    if file_dialog not in (None, 'open', 'save'):
+    if file_dialog not in (None, 'open', 'save', CONTROLS_MODE):
         raise ValueError('Unsupported test dialog')
     if file_dialog == 'open':
         with (fixture / 'sample.txt').open('xb') as stream:
@@ -177,11 +179,16 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable, *, fil
             raise Conflict("Fixture is not the registered launcher or its descendant")
         binding = WindowBinding(value["hwnd"], value["pid"], value["created"], desktop)
         owner_check()
-        for name in ("edit", "checkbox"):
+        controls = ('edit', 'checkbox', 'button', 'combo') if file_dialog == CONTROLS_MODE else ('edit', 'checkbox')
+        for name in controls:
             child = value[name + "_hwnd"]
             NativeWindow(binding).check(child)
             if win32gui.GetParent(child) != binding.hwnd:
                 raise Conflict("Fixture control parent changed")
+        if file_dialog == CONTROLS_MODE and (
+                win32gui.GetDlgItem(binding.hwnd, COMBO_ID) != value['combo_hwnd']
+                or win32gui.GetClassName(value['combo_hwnd']).casefold() != 'combobox'):
+            raise Conflict('Fixture choice control identity changed')
         # The launcher and its child can be different processes in a venv.
         # A retained PID can still have a creation time after its process exits.
         target_process = NativeProcessHandle.open(binding.pid, binding.created, observe_only=True)
@@ -209,7 +216,7 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable, *, fil
             if target_process is not None and target_process.poll() is None:
                 owner_check()
                 if file_dialog:
-                    close_picker_fixture(binding, run_directory)
+                    close_picker_fixture(binding, run_directory, mode=file_dialog)
                 else:
                     win32gui.PostMessage(binding.hwnd, 0x0010, 0, 0)
             until = time.monotonic() + 12
@@ -254,7 +261,11 @@ def open_fixture_host(run_directory: Path, desktop: str, check: Callable, *, fil
             resource_key=hashlib.sha256(str(fixture).encode("utf-8")).hexdigest(),
             check_owner=owner_check,
             policy=fixture_policy(ready),
-            resources={'test_directory': fixture} if file_dialog else {},
+            resources={
+                'test_directory': fixture,
+                **({'controls': {name: ready[name + '_hwnd'] for name in ('checkbox', 'button', 'combo')}}
+                   if file_dialog == CONTROLS_MODE else {}),
+            } if file_dialog else {},
             close=close,
         )
     finally:

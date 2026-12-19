@@ -296,6 +296,11 @@ def read_data_table(suffix, raw, mapping, *, require_cached_values=False, record
 
 def transform_table(suffix, raw, *, mapping, rules, max_bytes, check, allow_record_groups=False):
     table = read_data_table(suffix, raw, mapping, record_group_max_bytes=max_bytes if allow_record_groups else None)
+    return transform_records(table, rules=rules, max_bytes=max_bytes, check=check)
+
+
+def transform_records(table, *, rules, max_bytes, check):
+    """Run and verify the pure transformation on one already decoded table."""
     try:
         columns, rows = _transform(table, parse_table_rules(rules), check)
     except AmbiguousColumn as error:

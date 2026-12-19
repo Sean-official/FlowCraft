@@ -99,9 +99,12 @@ class BackgroundArtifactTask:
             raise ValueError('A registration fingerprint requires a bound visual application')
         if self.application is not None and isinstance(self.task, VisualArtifactTask) and len(self.task.goal.strip()) > 750:
             raise ValueError('Generic visual goal must leave room for the staged file instructions')
+        if isinstance(self.task, VisualArtifactTask) and self.readback_only != (self.task.interface_check is not None):
+            raise ValueError('Visual readback needs a frozen interface check')
         if self.readback_only and (self.application is None or self.preferred is not None
-                                   or not isinstance(self.task, BackgroundTask) or self.output_suffix != '.json'):
-            raise ValueError('Terminal readback requires a scripted bound application and JSON receipt')
+                                   or self.application.screenshot_only or self.output_suffix != '.json'
+                                   or self.verify_observation is not None):
+            raise ValueError('Terminal readback requires a bound application and JSON receipt')
 
     @property
     def readback_only(self):
@@ -140,6 +143,34 @@ def _verified_terminal_checks(task, checks):
     return True
 
 
+def _interface_stopped_before_input(result):
+    """Only classify a closed, zero-dispatch run. Never infer this from a model reply."""
+    terminal = result.get('task', {})
+    runtime = result.get('runtime', {})
+    ledger = result.get('session_ledger', {})
+    return (result.get('state') == terminal.get('state') == 'BUDGET_EXCEEDED'
+            and runtime.get('model_calls') == runtime.get('limits', {}).get('max_model_calls') == 0
+            and terminal.get('steps') == terminal.get('verified_actions') == 0 and terminal.get('history') == []
+            and ledger.get('state') == 'CLEAR' and ledger.get('verified_count') == 0
+            and ledger.get('unconfirmed_action_ids') == [] and ledger.get('errors') == []
+            and result.get('artifact_state') == 'PASSED' and result.get('cleanup', {}).get('confirmed') is True
+            and result.get('desktop_released') is True and result.get('worker_released') is True
+            and result.get('worker_exit_code') == 0 and not any(result.get(key) for key in
+                ('error_type','stopped','worker_timeout','input_desktop_changed')))
+
+
+def _confirmed_interface(result, task):
+    terminal = result['task']
+    checks = terminal.get('checks')
+    count = terminal.get('verified_actions')
+    return (result.get('state') == 'SUCCEEDED' and result.get('artifact_state') == 'PASSED'
+            and result.get('cleanup', {}).get('confirmed') is True and result.get('desktop_released') is True
+            and result.get('worker_released') is True and type(count) is int and 0 <= count <= task.max_steps
+            and count == result['session_ledger'].get('verified_count')
+            and bool(task.expect) and _verified_terminal_checks(task, checks)
+            and checks[0]['frame_id'] == terminal.get('latest_frame_id'))
+
+
 def staged_computer_artifact(policy, run_id, node, output_suffix):
     check_artifact_suffix(output_suffix)
     return policy.bound(safe(policy.root / '.flowcraft-artifacts' / run_id / (node + '-cu' + output_suffix)))
@@ -151,7 +182,8 @@ def _closed_readback_stop(result, task):
     failures = terminal.get('failures', [])
     history = terminal.get('history', [])
     verified = [row for row in history if row.get('state') == 'VERIFIED']
-    if (not task.readback_only or result.get('state') != 'CONFLICT' or terminal.get('state') != 'CONFLICT'
+    if (not task.readback_only or not isinstance(task.task, BackgroundTask)
+            or result.get('state') != 'CONFLICT' or terminal.get('state') != 'CONFLICT'
             or terminal.get('task_digest') != digest(task.task.model_dump()) or result.get('artifact_state') != 'PASSED'
             or not all((result.get('cleanup', {}).get('confirmed'), result.get('worker_released'), result.get('desktop_released')))
             or any(result.get(k) for k in ('stopped', 'worker_timeout', 'input_desktop_changed', 'error_type'))
@@ -273,6 +305,9 @@ def run_computer_artifact_node(tools, node, arguments, target, task: BackgroundA
             ):
                 raise ReplayBlocked('Unconfirmed child actions or cleanup require review')
             tools.control.check()
+            if visual and task.readback_only and _interface_stopped_before_input(result) and not safe(exchange.output).exists():
+                return TrustedResult('STOPPED', evidence={'child_run_id': child_id, 'failure_code': CONTROL_NOT_RESOLVED,
+                                                          'reason': 'interface_state_not_met', 'verified_actions': 0})
             if result['state'] == 'BUDGET_EXCEEDED' and ledger_state == 'CLEAR':
                 raise BudgetExceeded('The child exhausted the shared workflow budget')
             if ledger_state == 'CLEAR' and result.get('task', {}).get('operator_rejected') is True:
@@ -287,10 +322,12 @@ def run_computer_artifact_node(tools, node, arguments, target, task: BackgroundA
         if task.readback_only:
             terminal = result.get('task', {})
             count = terminal.get('verified_actions')
-            if (terminal.get('state') != 'SUCCEEDED' or type(count) is not int or count != len(task.task.steps)
-                    or safe(exchange.output).exists()):
+            if (terminal.get('state') != 'SUCCEEDED' or type(count) is not int
+                    or not visual and count != len(task.task.steps) or safe(exchange.output).exists()):
                 raise ReplayBlocked('The supervised application did not confirm terminal readback')
             checks = terminal.get('checks')
+            if visual and not _confirmed_interface(result, task.task):
+                raise ReplayBlocked('The supervised interface result requires review')
             output = json.dumps({'checks': checks}, sort_keys=True).encode('utf-8')
         else:
             output = read_artifact(safe(exchange.output), limit)

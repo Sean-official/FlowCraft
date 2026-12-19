@@ -1,37 +1,3 @@
-.child-evidence .desktop-preview-heading > div {
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.child-evidence .desktop-preview-heading code {
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
-.child-evidence .child-evidence-state {
-  padding: 4px 7px;
-  border-radius: 5px;
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.child-evidence .child-evidence-state:is([data-state='SUCCEEDED'], [data-state='VERIFIED']) {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.child-evidence .child-evidence-state:is([data-state='NEEDS_APPROVAL'], [data-state='UNKNOWN'], [data-state='UNCONFIRMED'], [data-state='MODEL_UNCONFIRMED'], [data-state='BUDGET_EXCEEDED']) {
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-.child-evidence .child-evidence-state:is([data-state='FAILED'], [data-state='CONFLICT'], [data-state='BLOCKED'], [data-state='DENIED'], [data-state='UNSUPPORTED'], [data-state='NO_PROGRESS']) {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
 .child-evidence-outcome {
   display: flex;
   flex-wrap: wrap;
@@ -84,8 +50,6 @@
 }
 .child-evidence-actions li { padding: 8px 0; border-top: 1px solid var(--border); }
 .child-evidence-actions li > * { margin-left: 7px; overflow-wrap: anywhere; }
-.child-evidence-actions li > div { display: inline-flex; gap: 5px; }
-.child-evidence-actions button[aria-pressed='true'] { text-decoration: underline; }
 .child-evidence-approval {
   display: flex;
   align-items: center;

@@ -18,6 +18,7 @@ from flowcraft.computer.window_messages import WindowRenderUnavailable, input_lo
 from flowcraft.computer.diagnostic_stages import diagnostic, failure_point
 from flowcraft.computer.protocol import ComputerAction, Observation, VerificationEvidence, LIST_FOCUS_UNCONFIRMED, canonical_uuid
 from flowcraft.computer.protocol import normalize_dispatch_receipt
+from flowcraft.computer.control_query import scope_complete
 from flowcraft.records import json_digest as digest
 from flowcraft.artifacts.preview_frames import _png
 from flowcraft.execution.control import RuntimeControl
@@ -83,6 +84,7 @@ class ComputerSession:
         self.backend=backend;self.policy=policy or (lambda *_:'approve');self.callback=event_callback
         self.before_input = before_input
         self.max_frame_age=float(max_frame_age);self.synthetic=bool(synthetic)
+        self._last_observation_seconds = 0.0
         self.workflow_context=None  # Trusted business-node association; never supplied by an action.
         self.resource_key=resource_key
         self.session_id=str(uuid.uuid4());self.current=None;self.observations={};self.pending={};self.closed=False
@@ -206,6 +208,7 @@ class ComputerSession:
             ids.add(control.id)
     def observe(self):
         self.current = None
+        started = time.monotonic()
         self._check()
         try:
             capture = self.backend.capture()
@@ -233,6 +236,7 @@ class ComputerSession:
         incomplete = (metadata.get('uia_readback') or {}).get('status') == 'incomplete'
         self.event('observed',{'frame_id':frame_id,'scope':capture.scope,'controls':len(capture.controls),
                                **({'controls_incomplete': True} if incomplete else {})})
+        self._last_observation_seconds = time.monotonic() - started
         return observation
     def _fresh(self,action):
         self._check();o=self.current
@@ -245,6 +249,22 @@ class ComputerSession:
         if any(x>=o.capture.width or y>=o.capture.height for x,y in action.points):
             raise Denied('Pointer position is outside the observed image')
         return o
+    def reusable_observation(self, frame_id):
+        """Reuse only the current complete live frame, never an old or persisted observation."""
+        self._check()
+        frame = self.current
+        if (not frame_id or frame is None or frame.frame_id != frame_id or frame.session_id != self.session_id
+                or self.status.get('state') != 'ACTIVE' or self.pending
+                or self.observations.get(frame_id) is not frame or not scope_complete(frame.capture)
+                or time.monotonic() - frame.captured_monotonic > self.max_frame_age):
+            return None
+        can_reuse = getattr(self.backend, 'can_reuse_frame', None)
+        if not callable(can_reuse) or can_reuse(frame.capture) is not True:
+            return None
+        # Integrity errors must remain visible, even for a read-only terminal check.
+        self._saved_fresh(frame)
+        return frame
+
     def _saved_fresh(self,o):
         if time.monotonic()-o.captured_monotonic>self.max_frame_age:raise Conflict('Computer frame expired')
         image=safe(o.image)
@@ -387,6 +407,25 @@ class ComputerSession:
     def scroll(self,frame_id,target,direction,amount=1):
         return self.act(ComputerAction(action='scroll',frame_id=frame_id,target=target,direction=direction,amount=amount))
     def wait(self,frame_id):return self.act(ComputerAction(action='wait',frame_id=frame_id))
+
+    def _poll_wait_target(self, current, target, deadline):
+        """An unchanged target can defer a scan, never certify success or timeout."""
+        poll = getattr(self.backend, 'unchanged_wait_target', None)
+        # Leave room for the full confirmation. A slow window can take most
+        # of the four-second wait just to enumerate once.
+        until = min(deadline - self._last_observation_seconds,
+                    current.captured_monotonic + min(1.5, self.max_frame_age))
+        unchanged = 0
+        while True:
+            time.sleep(min(.25, max(0, deadline-time.monotonic())))
+            self._check()
+            if (target is None or not callable(poll) or time.monotonic() >= until
+                    or poll(current.capture, target) is not True):
+                return unchanged
+            unchanged += 1
+            if time.monotonic() >= until:
+                return unchanged
+
     def _act(self,action,*,skip_satisfied_navigation=False,expected_approval_digest=None):
         o=self._fresh(action);self._unresolved(o.capture)
         if self.status.get('state')=='DENIED':raise Denied('Operator rejected this computer session')
@@ -399,6 +438,7 @@ class ComputerSession:
             self.control.action('cu-wait:'+str(uuid.uuid4()))
             deadline = time.monotonic() + 4
             current = o
+            partial_reads = 0
             while True:
                 self._check()
                 matches = match_controls(current.capture.controls, action.text)
@@ -410,13 +450,15 @@ class ComputerSession:
                     outcome = ('condition_incomplete' if not complete else
                                'condition_ambiguous' if len(matches) > 1 else 'condition_timeout')
                     break
-                time.sleep(min(.25, max(0, deadline-time.monotonic())))
+                target = matches[0] if complete and len(matches) == 1 else None
+                partial_reads += self._poll_wait_target(current, target, deadline)
                 current = self.observe()
                 if (current.capture.binding != o.capture.binding or current.capture.scope != o.capture.scope):
                     self.current = None
                     raise Conflict('Window changed while waiting for a control')
             result = {'state':'VERIFIED' if outcome=='condition_met' else 'OBSERVED', 'backend':'host_wait',
                       'verification':outcome, 'matches':len(matches), 'action':action.redacted(),
+                      **({'unchanged_polls':partial_reads} if partial_reads else {}),
                       'before_frame_id':o.frame_id, 'after_frame_id':current.frame_id}
             self.event('condition_observed',result)
             return result

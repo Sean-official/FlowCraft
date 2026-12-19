@@ -33,13 +33,18 @@ def _header_key(name):
     return ' '.join(unicodedata.normalize('NFC', width_folded.casefold()).split())
 
 
-def resolve_column(available, name):
+def matching_columns(available, name):
+    """Exact matches take priority, including during repair discovery."""
     if not isinstance(name, str):
         raise Conflict('A selected column name must be text')
     if name in available:
-        return name
+        return [name]
     key = _header_key(name)
-    matches = [column for column in available if _header_key(column) == key]
+    return [column for column in available if _header_key(column) == key]
+
+
+def resolve_column(available, name):
+    matches = matching_columns(available, name)
     if len(matches) == 1:
         return matches[0]
     if matches:

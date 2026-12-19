@@ -90,9 +90,11 @@ def admit_artifact_application(directory):
     handoff = request.get('artifact_handoff') or {}
     if handoff.get('application') is None or handoff.get('mode') not in {None, 'vision'}:
         raise Denied('Artifact host requires an admitted application workflow')
-    if handoff.get('readback_only') and (handoff.get('mode') is not None or handoff.get('target') is not None):
-        raise Denied('Terminal readback requires a scripted application without a publication target')
+    if handoff.get('readback_only') and (handoff.get('output_suffix') != '.json' or handoff.get('target') is not None):
+        raise Denied('Terminal readback requires a JSON receipt without a publication target')
     application = ArtifactApplication.model_validate(handoff['application'])
+    if handoff.get('readback_only') and application.screenshot_only:
+        raise Denied('Terminal checks require readable controls')
     if application.working_copy and (handoff.get('mode') != 'vision' or handoff.get('readback_only')
                                     or handoff.get('input_suffix') != handoff.get('output_suffix')):
         raise Denied('Working-copy edits require a visual file task with matching input and output extensions')

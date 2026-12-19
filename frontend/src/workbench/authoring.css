@@ -67,15 +67,14 @@
 .tail-plus::before { content: ''; position: absolute; left: -13px; width: 12px; height: 1px; background: #8ea59a; }
 .authoring-edge-label { position: absolute; transform: translate(-50%, -50%); }
 .edge-change { display: block; padding: 2px 5px; border: 1px dashed currentColor; border-radius: 4px; background: var(--surface); font-weight: 600; white-space: nowrap; font-size: 10px; }
-.edge-change-added { color: var(--primary-hover); }
-.edge-change-removed { color: #a94242; }
-.edge-problem { position: absolute; top: calc(100% + 3px); left: 50%; display: flex; align-items: center; gap: 3px; transform: translateX(-50%); pointer-events: auto; }
-.studio-shell .task-node.preview-added { border: 2px dashed var(--primary); background: #f3fbf6; }
-.studio-shell .task-node.preview-removed { border: 2px dashed #ae6262; background: #fff6f4; }
+.edge-change-added, .preview-added .node-preview-tag { color: var(--change-added); }
+.edge-change-removed, .preview-removed .node-preview-tag { color: var(--muted); }
+.edge-problem { color: var(--danger); position: absolute; top: calc(100% + 3px); left: 50%; display: flex; align-items: center; gap: 3px; transform: translateX(-50%); pointer-events: auto; }
+.studio-shell .task-node.preview-added { border: 2px dashed var(--change-added); background: color-mix(in srgb, var(--change-added) 5%, var(--surface)); }
+.studio-shell .task-node.preview-removed { border: 2px dashed var(--change-removed); background: color-mix(in srgb, var(--change-removed) 8%, var(--surface)); }
 .studio-shell .task-node.preview-removed .task-top strong { text-decoration: line-through; }
-.studio-shell .task-node.preview-changed { border-color: var(--primary); }
-.node-preview-tag { margin-left: auto; font-size: 11px; color: var(--primary-hover); white-space: nowrap; }
-.preview-removed .node-preview-tag { color: #a94242; }
+.studio-shell .task-node.preview-changed { border-color: var(--review); }
+.node-preview-tag { margin-left: auto; font-size: 11px; color: var(--review); white-space: nowrap; }
 .node-preview-fields { margin: 7px 0 0; max-height: 145px; overflow-y: auto; color: var(--text); font-size: 11px; line-height: 1.45; }
 .node-preview-fields dt { margin: 3px 0; color: var(--muted); }
 .node-preview-fields dd { margin: 0 0 5px; display: grid; gap: 2px; overflow-wrap: anywhere; }

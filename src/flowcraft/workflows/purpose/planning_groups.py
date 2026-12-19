@@ -3,7 +3,9 @@ from collections import defaultdict
 from pathlib import PureWindowsPath
 
 from flowcraft.artifacts.data_transform import DATA_EXPORT_CSV, DATA_EXPORT_XLSX, DATA_TRANSFORM, parse_table_rules
+from flowcraft.artifacts.analysis_formats import OFFICE_REGION_EDITS
 from flowcraft.workflows.definition import TOOLS
+from flowcraft.workflows.replanning.scope import local_change_allowed
 from flowcraft.workflows.purpose.definition import (
     FixedNodeSpec, InputRef, PurposeInput, PurposeInputMap, PurposeNodeSpec, PurposeOutputRef,
     PurposePort, PurposeSubflow, PurposeWorkflowInvalid, PurposeWorkflowSpec, file_input_fingerprints,
@@ -45,6 +47,22 @@ def _result_card(card_id, workflow, steps, result, delivery, internal, external,
     return card.model_copy(update={'review': purpose_contract(card)})
 
 
+def _decision_boundary(node):
+    """Keep external effects, joins and business rules independently reviewable."""
+    if not local_change_allowed(node) or node.tool in OFFICE_REGION_EDITS:
+        return True
+    if node.tool in {'data.join', 'data.query', 'data.chart'} or node.inputs.get('record_mapping'):
+        return True
+    if node.tool == DATA_TRANSFORM:
+        raw = node.inputs.get('rules', '{}')
+        if not isinstance(raw, str):
+            return True
+        rules = parse_table_rules(raw)
+        return bool(rules.where or rules.group or rules.ratios or rules.distinct_by
+                    or rules.sort or rules.limit is not None or rules.select)
+    return False
+
+
 def group_draft_results(workflow: PurposeWorkflowSpec) -> PurposeWorkflowSpec:
     """Group a validated, newly planned graph without adding dependencies or tool calls."""
     nodes = {node.id: node for node in workflow.nodes}
@@ -61,7 +79,7 @@ def group_draft_results(workflow: PurposeWorkflowSpec) -> PurposeWorkflowSpec:
         if not isinstance(node, FixedNodeSpec) or node.id in ordered:
             continue
         definition = TOOLS[node.tool]
-        if definition.retry != 'verified_only' or definition.effect not in {'read', 'write', 'command', 'browser', 'office'}:
+        if definition.retry != 'verified_only' or _decision_boundary(node):
             continue
         bound = node.inputs.keys() | {edge.target.input for edge in incoming[node.id]}
         # Leave an operator's pending file selection visible at its original step.

@@ -15,7 +15,8 @@ def _dialog_controls(capture, *, opening):
         return None
 
     controls = capture.controls
-    names = ('Open', 'Open File', '打开', '打开文件') if opening else ('Save As', '另存为')
+    names = ('Open', 'Open File', 'Open Archive', 'Find Archive', '打开', '打开文件',
+             '打开压缩文件', '打开压缩包', '查找压缩文件') if opening else ('Save As', '另存为')
     verbs = ('Open', '打开') if opening else ('Save', '保存')
     titles = [c for c in controls if c.role == 'window' and c.enabled]
     fields = [c for c in controls if c.role == 'edit' and c.automation_id in {'1001', '1148'}]
@@ -23,9 +24,20 @@ def _dialog_controls(capture, *, opening):
     # Only the named primary action (IDOK) is eligible.
     buttons = [c for c in controls if c.role in {'button', 'splitbutton'} and c.automation_id == '1'
                and any(same_display_name(c.label, name) for name in verbs)]
-    if (len(titles) != 1 or not any(same_display_name(titles[0].label, name) for name in names)
-            or len(fields) != 1 or len(buttons) != 1):
+    if len(titles) != 1 or len(fields) != 1 or len(buttons) != 1:
         return None
+    if not any(same_display_name(titles[0].label, name) for name in names):
+        root = private.get('root_info', {})
+        if (not opening or private.get('application_caption_verified') is not True
+                or root.get('class_name') != '#32770' or root.get('hwnd') != capture.binding.get('hwnd')
+                or not titles[0].label or titles[0].label != root.get('name')):
+            return None
+        # An app name alone never distinguishes an Open dialog from a Save dialog.
+        cancel = [c for c in controls if c.role == 'button' and c.automation_id == '2'
+                  and c.enabled and not c.sensitive and 'click' in c.capabilities
+                  and any(same_display_name(c.label, name) for name in ('Cancel', '取消'))]
+        if len(cancel) != 1:
+            return None
     field, button = fields[0], buttons[0]
     if (not field.enabled or field.sensitive or field.value is None or not button.enabled or button.sensitive
             or 'type_text.replace' not in field.capabilities or 'click' not in button.capabilities):
@@ -37,6 +49,10 @@ def save_dialog_controls(capture):
     return _dialog_controls(capture, opening=False)
 
 
+def open_dialog_controls(capture):
+    return _dialog_controls(capture, opening=True)
+
+
 def staged_file_action(observation, source, output):
     """Use only the registered input or an absent output, never a path from the model."""
     pair = save_dialog_controls(observation.capture)
@@ -45,7 +61,7 @@ def staged_file_action(observation, source, output):
             return None
         path = output
     else:
-        pair = _dialog_controls(observation.capture, opening=True)
+        pair = open_dialog_controls(observation.capture)
         if (pair is None or source is None or not source.is_absolute() or not source.is_file()
                 or source.is_symlink() or source.resolve() != source):
             return None

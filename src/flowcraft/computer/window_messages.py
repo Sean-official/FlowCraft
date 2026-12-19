@@ -287,10 +287,46 @@ class NativeWindow:
             owners.append(current)
         raise Denied('Private popup owner chain exceeds the verification bound')
 
+    def application_named_dialog(self, title):
+        """Check a private modal caption against its actual executable, without exporting its path."""
+        import psutil, win32gui
+        self.check()
+        hwnd = self.binding.hwnd
+        if (not title or win32gui.GetClassName(hwnd) != '#32770'
+                or win32gui.GetWindowText(hwnd) != title or not self.popup_owners()):
+            return False
+        try:
+            name = Path(psutil.Process(self.binding.pid).exe()).stem
+        except (psutil.Error, OSError):
+            return False
+        self.check()
+        return title.casefold() == name.casefold()
+
     def is_system_menu(self):
         import win32gui
         self.check()
         return win32gui.GetClassName(self.binding.hwnd)=='#32768'
+
+    def file_open_menu(self):
+        """Read only the standard File > Open command of this private top-level window."""
+        import win32gui
+        from flowcraft.computer.file_menu import resolve_open_menu
+
+        self.check()
+        hwnd = self.binding.hwnd
+        menu = (resolve_open_menu(hwnd) if win32gui.IsWindowVisible(hwnd)
+                and win32gui.IsWindowEnabled(hwnd) and not win32gui.GetWindow(hwnd, 4) else None)
+        self.check()
+        return menu
+
+    def post_file_open_menu(self, expected):
+        """Re-resolve the menu; caller cannot specify a message or command ID."""
+        menu = self.file_open_menu()
+        if menu is None or menu != expected:
+            raise Conflict('Observed file open menu changed before dispatch')
+        self.check()
+        if not self.user.PostMessageW(self.binding.hwnd, 0x0111, menu.command, 0):  # WM_COMMAND
+            raise Conflict('Owned file open command could not be queued')
 
     def screenshot_focus(self):
         """Return the exact, already focused receiver without activating any window."""

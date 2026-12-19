@@ -48,16 +48,18 @@ function StaticWire({sourceX,sourceY,targetX,targetY,data,stroke,insert,centerX}
   const dx=targetX-sourceX,dy=targetY-sourceY;
   const via=data?.viaY;
   const straight=Math.abs(dy)<8;
-  const vertical=via!==undefined||!straight;
+  const bypass=via!==undefined&&!data?.boundary;
+  const vertical=!bypass&&(via!==undefined||!straight);
   if(data?.problem||data?.diff==='removed'||dx<48||(!straight&&via===undefined&&Math.abs(dy)<95))return null;
-  const x=via!==undefined?sourceX+20:centerX??(sourceX+targetX)/2;
-  const y=via!==undefined?sourceY+38:(sourceY+targetY)/2+(order&&vertical&&insert?-32*Math.sign(dy):0);
+  const x=bypass?(sourceX+targetX)/2:via!==undefined?sourceX+20:centerX??(sourceX+targetX)/2;
+  const y=bypass?via:via!==undefined?sourceY+38:(sourceY+targetY)/2+(order&&vertical&&insert?-32*Math.sign(dy):0);
   const angle=vertical?(via!==undefined||dy>0?90:-90):0;
-  const count=straight?Math.max(1,Math.floor((dx-12)/(order?44:62))):1;
+  const span=bypass?dx-86:dx;
+  const count=vertical?1:Math.max(1,Math.floor((span-12)/(order?44:62)));
   const copies=Math.min(count,14);
   return <g className="wire-pattern" data-wire={order?'order':'data'} aria-hidden="true" pointerEvents="none"
     transform={`translate(${x} ${y}) rotate(${angle})`} style={{color:stroke}}>
-    {Array.from({length:copies},(_,i)=><g key={i} transform={`translate(${((i+.5)/copies-.5)*dx} 0)`}>
+    {Array.from({length:copies},(_,i)=><g key={i} transform={`translate(${((i+.5)/copies-.5)*span} 0)`}>
       {order?<path d="M-11 -5l5 5-5 5 M-3 -5l5 5-5 5 M5 -5l5 5-5 5" fill="none"
         stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"/>:
         <text y="4" textAnchor="middle" fill="currentColor">10101</text>}
@@ -65,7 +67,7 @@ function StaticWire({sourceX,sourceY,targetX,targetY,data,stroke,insert,centerX}
   </g>;
 }
 
-export function deliveryPath(sx:number,sy:number,tx:number,ty:number,bottom:number){
-  const left=sx+20,right=tx-32;
+export function bypassPath(sx:number,sy:number,tx:number,ty:number,bottom:number,order:boolean){
+  const left=sx+(order?32:20),right=tx-(order?20:32);
   return `M ${sx} ${sy} H ${left-9} q 9 0 9 9 V ${bottom-9} q 0 9 9 9 H ${right-9} q 9 0 9 -9 V ${ty+9} q 0 -9 9 -9 H ${tx}`;
 }

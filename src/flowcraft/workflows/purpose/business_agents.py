@@ -73,9 +73,33 @@ def freeze_agents(workflow, compiled):
     return result
 
 
+def _report_contracts(frozen, report):
+    """Attribute repairs to their original owner without modifying scheduling or permissions."""
+    contracts = frozen.get('agents', {})
+    updates = [item for item in report.get('plan_revisions', ())
+               if not item.get('superseded') and (item.get('added_steps') or item.get('replacement_tool'))]
+    if not updates:
+        return contracts
+    projections = {}
+    for owner, contract in contracts.items():
+        steps = {}
+        for step, definition in contract['steps'].items():
+            for revision in updates:
+                if revision['node_id'] != step:
+                    continue
+                for added in revision['added_steps']:
+                    if added in report['nodes']:
+                        steps[added] = {'tool': revision['method'], 'local_decisions': False}
+                if replacement := revision.get('replacement_tool'):
+                    definition = {**definition, 'tool': replacement}
+            steps[step] = definition
+        projections[owner] = {**contract, 'steps': steps}
+    return projections
+
+
 def agent_progress(frozen, report, *, control=None):
     """Read outputs only from the originating checkpoint of this run."""
-    contracts = frozen.get('agents', {})
+    contracts = _report_contracts(frozen, report)
     states, available = report['nodes'], report.get('outputs', {})
     receipts = read_step_receipts(control, contracts, report) if contracts and control else {}
     projections = {}
@@ -95,6 +119,8 @@ def agent_progress(frozen, report, *, control=None):
         current = projections[agent]
         current['waiting_inputs'] = {name: ref for name, ref in contract['bindings'].items()
                                      if ref['output'] not in projections[ref['node']]['outputs']}
+        current['ready_inputs'] = {name: ref for name, ref in contract['bindings'].items()
+                                   if name not in current['waiting_inputs']}
         current['waiting_for'] = [node for node in contract['after']
                                   if projections[node]['status'] != 'SUCCEEDED']
         if current['status'] == 'PENDING' and (current['waiting_inputs'] or current['waiting_for']):
@@ -102,7 +128,7 @@ def agent_progress(frozen, report, *, control=None):
     return projections
 
 
-def ready_router(validated, policy, contracts):
+def ready_router(validated, policy, contracts, *, checked_steps=()):
     """Prefer ready branches with present materials. A missing input still reaches normal admission."""
     parents = {node: set() for node in validated.order}
     for edge in validated.spec.edges:
@@ -113,7 +139,10 @@ def ready_router(validated, policy, contracts):
         completed = set(state['completed'])
         ready = [step for step in validated.order if step not in completed and parents[step] <= completed]
         blocked = state.get('plan_blocks', {})
-        ready = [step for step in ready if step not in blocked] or ready
+        # A deferred plan decision must be resolved before opening a second, editable stop.
+        if blocked:
+            ready = ([step for step in ready if step not in blocked and step not in checked_steps]
+                     or [step for step in ready if step in blocked] or ready)
         if len(ready) < 2:
             return ready[0] if ready else END
         for step in ready:

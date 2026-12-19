@@ -1,5 +1,6 @@
 import type {ReactNode} from 'react';
 import type {NodeFact} from '../nodeFacts';
+import type {PreviewChange} from '../graphDiff';
 import type {Edge, Node} from '@xyflow/react';
 import {STATUS} from '../../../runs/types';
 import type {PausedPlanMark, PausedPlanMarks} from '../../../runs/plan/pausedPlanScope';
@@ -8,7 +9,6 @@ import type {PurposeBinding, PurposeGraph, PurposeGraphNode, PurposePortKind, Pu
 
 export type ConnectionSource = {type: 'data'; node: string; output: string} | {type: 'order'; node: string};
 export type ConnectionTarget = {type: 'data'; node: string; input: string} | {type: 'order'; node: string};
-export type PreviewChange = 'added' | 'removed' | 'changed';
 export type CardDetails = {
   expanded: boolean;
   busy?: string;
@@ -82,7 +82,6 @@ export const orderInput = 'order-in';
 export const orderOutput = 'order-out';
 export const DATA_EDGE_COLOR = '#326fbc';
 export const ORDER_EDGE_COLOR = '#788594';
-export const CHANGE_LABELS = {added: '新增', removed: '移除', changed: '修改'};
 
 export function executionStatusLabel(state: string) {
   return state === 'UNKNOWN' ? '结果未知' : STATUS[state] || state;
@@ -95,6 +94,7 @@ export type GraphViewProps = {
   runFacts?:ReadonlyMap<string,NodeFact>;
   onRunDetails?:()=>void;
   graph: PurposeGraph;
+  comparison?: {graph:PurposeGraph;layout?:CanvasLayout};
   layout?: CanvasLayout;
   selected?: string | null;
   readOnly: boolean;
@@ -114,5 +114,5 @@ export type GraphViewProps = {
   onSubflowLayoutChange?: (parent:string, layout:SubflowLayout)=>void;
   onViewportChange?: (viewport: NonNullable<CanvasLayout['viewport']>) => void;
   problemNode?: string;
-  focus?: {nodeId?: string; stepId?: string; openSteps?:boolean; keyboard?:boolean} | null;
+  focus?: {nodeId?: string; stepId?: string; openSteps?:boolean; keyboard?:boolean; center?:boolean} | null;
 };

@@ -30,6 +30,49 @@ async function chooseMaterial(picker: Locator, index: number, path: string) {
   await field.press('Enter');
 }
 
+test('核对界面状态只需选择条目和预期状态，修改时需重新确认', async ({page}) => {
+  const requests: unknown[] = [];
+  const condition = {label: '月报.txt', state: 'selected',role:'listitem',select_if_needed:true};
+  const terminal = {...capability, output_kind: 'json', format: 'json', terminal_only: true};
+  await page.route('**/api/system-apps', route => route.fulfill({json: {apps: [editor]}}));
+  await page.route('**/api/desktop/environments/check', route => route.fulfill({json: ready}));
+  await page.route('**/api/workspace/file-reference?*', route => route.fulfill({json: original}));
+  await page.route('**/api/desktop/environments', async route => {
+    if (route.request().method() === 'POST') requests.push(route.request().postDataJSON());
+    await route.fulfill({json: requests.length ? {computer: [terminal], selected: terminal.id, sources: [original],
+      managed: [{...authorization, format:'json', interface_check: condition, inputs:[original.path]}]} : emptySnapshot});
+  });
+  const picker = await openFromLibrary(page);
+  await picker.getByRole('combobox', {name:'本机应用',exact:true}).selectOption(editor.id);
+  await chooseMaterial(picker, 1, original.path);
+  await picker.getByRole('combobox',{name:'完成条件',exact:true}).selectOption('interface');
+  await expect(picker.getByRole('combobox',{name:'结果文件格式'})).toHaveCount(0);
+  const consent = picker.getByRole('checkbox',{name:/允许将/});
+  const field = picker.getByLabel('控件或条目名称');
+  await expect(consent).toBeDisabled();
+  await field.fill('草稿');
+  await consent.check();
+  await field.fill(' 月报.txt ');
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await picker.getByRole('combobox',{name:'控件类型'}).selectOption('listitem');
+  const allow = picker.getByRole('checkbox',{name:/允许自动选中/});
+  await expect(allow).not.toBeChecked();
+  await allow.check();
+  await field.fill('月报.txt');
+  await expect(allow).not.toBeChecked();
+  await consent.check();
+  await allow.check();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await picker.getByRole('button', {name:'保存应用授权'}).click();
+  await expect(picker).toBeHidden();
+  expect(requests).toEqual([{application: {id:editor.id},application_digest:digest,sources:[original],
+    allow_synthetic_frames:true,output_format:'json',interface_check:condition}]);
+  await expect(page.getByText(/按授权时指定的界面状态核验/)).toBeVisible();
+  await expect(page.getByRole('combobox',{name:'要操作的应用'})).toContainText('列表项「月报.txt」已选中 · 允许自动选中');
+});
+
 test('only the selected application can supply the local check result', async ({page}) => {
   const probes: unknown[] = [];
   let releaseEditor = () => {};
@@ -100,7 +143,7 @@ test('registration submits the checked identity and requires fresh consent after
   await expect(picker.getByText(/执行模型尚未配置.*DeepSeek/)).toBeVisible();
   await expect(picker.getByText(ready.executable, {exact: true})).toBeVisible();
   await expect(picker).not.toContainText(digest);
-  const consent = picker.getByRole('checkbox', {name: /允许将 示例编辑器 的任务截图发送给执行模型/});
+  const consent = picker.getByRole('checkbox', {name: /允许将 示例编辑器 的控件信息和必要的任务截图发送给执行模型/});
   const save = picker.getByRole('button', {name: '保存应用授权'});
   await expect(consent).toBeDisabled();
   await chooseMaterial(picker, 1, original.path);

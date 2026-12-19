@@ -20,7 +20,7 @@ import './purpose-canvas.css';
 import type {GraphViewProps} from './graphModel';
 import {changedOutputs, purposeReviewDetails} from '../subflowReview';
 
-type Props = Pick<GraphViewProps,'runFacts'|'onRunDetails'|'boundaries'|'running'> & {
+type Props = Pick<GraphViewProps,'runFacts'|'onRunDetails'|'boundaries'|'running'|'comparison'> & {
   workflow: PurposeWorkflowSpec;
   layout: CanvasLayout;
   onPositionsChange?: (positions: CanvasLayout['positions']) => void;
@@ -55,12 +55,12 @@ type Props = Pick<GraphViewProps,'runFacts'|'onRunDetails'|'boundaries'|'running
   onConfigurePurpose?: (nodeId: string) => void;
   requestFailure?: string | null;
   problem?: {nodeId?: string; stepId?: string} | null;
-  focus?: {nodeId?: string; stepId?: string; openSteps?: boolean; keyboard?: boolean} | null;
+  focus?: {nodeId?: string; stepId?: string; openSteps?: boolean; keyboard?: boolean; center?: boolean} | null;
 };
 
 const noSteps = emptyPurposeSubflow();
 
-export default function PurposeCanvas({workflow, layout, selected, selectedStep, onSelect, onSelectStep, onInspect, onReview, onChange,
+export default function PurposeCanvas({workflow, layout, comparison, selected, selectedStep, onSelect, onSelectStep, onInspect, onReview, onChange,
   onPositionsChange, onSubflowLayoutChange, onViewportChange, onInsert, onPickFile, readOnly, statuses, pausedMarks, revisedParents, preview, planning, capabilities,
   onDeliverable, onPlan, onAdopt, onAdoptAndRun, onDiscard, onPreviewChange, onStepAdd, onMissingMaterial, onAddSource, onConfigureApplication, onConfigurePurpose,
   requestFailure, problem, focus, runFacts, onRunDetails, boundaries, running}: Props) {
@@ -84,7 +84,10 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
     setNavigation({nodeId, stepId, openSteps: true});
   }, [selectedStep]);
   useEffect(() => {
-    if (!focus?.nodeId) return;
+    if (!focus?.nodeId) {
+      setNavigation(current=>current?.center||current?.keyboard?null:current);
+      return;
+    }
     const id = focus.nodeId;
     if (focus.stepId || focus.openSteps) setOpen(current => ({...current, [id]: true}));
     setNavigation(focus);
@@ -108,7 +111,11 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
     const requestFailed = requestFailure === node.id;
     const blocked = !!issue || requestFailed;
     const visible = candidate?.subflow || node.subflow || noSteps;
-    const expanded = open[node.id] ?? (!!candidate || blocked || !!revisedParents?.has(node.id)
+    const before = comparison?.graph.nodes.find(item=>item.id===node.id);
+    const baseline = candidate ? node.subflow || noSteps : comparison
+      ? (before?.kind==='purpose' && before.subflow) || noSteps : undefined;
+    const changedSteps = !!baseline && stable(baseline)!==stable(visible);
+    const expanded = open[node.id] ?? (!!candidate || blocked || changedSteps || !!revisedParents?.has(node.id)
       || !!node.subflow?.source_positions);
     const busy = planning === node.id;
     const stale = !!node.subflow?.nodes.length && (!node.review || stable(node.review) !== stable(buildPurposeReview(node)));
@@ -157,7 +164,7 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
     const retry = requestFailed || materialReady || (!canAddSource &&
       (issue?.code === 'invalid_candidate' || issue?.code === 'no_plan' || issue?.code === 'planning_gap'));
     groups[node.id] = {
-      title: purposeNodeTitle(node), graph: visible, baseline: candidate ? node.subflow || noSteps : undefined,
+      title: purposeNodeTitle(node), graph: visible, baseline,
       suggestionId: candidate ? preview?.suggestionId : undefined,
       selected: selectedStep?.nodeId === node.id ? selectedStep.stepId : readOnly && focus?.nodeId === node.id ? focus.stepId : undefined,
       statuses: candidate ? undefined : progress?.steps, problemNode: problem?.nodeId === node.id ? problem.stepId : undefined,
@@ -200,7 +207,7 @@ export default function PurposeCanvas({workflow, layout, selected, selectedStep,
     };
   }
   const graphStates = {...statuses?.nodes, ...Object.fromEntries(Object.entries(statuses?.purposes || {}).map(([id, item]) => [id, item.status]))};
-  return <PurposeGraphView graph={workflow} layout={layout} selected={selectedStep ? null : selected} onSelect={onSelect}
+  return <PurposeGraphView graph={workflow} layout={layout} comparison={comparison} selected={selectedStep ? null : selected} onSelect={onSelect}
     deliverables={workflow.deliverables} runFacts={runFacts} onRunDetails={onRunDetails} boundaries={boundaries} running={running}
     onSelectStep={onSelectStep} onInspect={onInspect} onPickFile={onPickFile} readOnly={locked} statuses={graphStates}
     pausedMarks={pausedMarks?.nodes} details={details} groups={groups}

@@ -14,7 +14,6 @@ from langgraph.graph import END, START, StateGraph
 from flowcraft.browser.errors import PublicPageUnavailable
 from flowcraft.browser.url_policy import PublicSiteScope, normalize_public_url
 from flowcraft.execution.file_policy import Conflict, Denied, FilePolicy, ReplayBlocked, fingerprint
-from flowcraft.execution.file_publication import GuardedCopyExecutor
 from flowcraft.execution.action_ledger import Ledger
 from flowcraft.records import replace_record_file
 from flowcraft.execution.routing import requires_route_review
@@ -37,6 +36,7 @@ from flowcraft.workflows.purpose.step_receipts import record_tool_call, start_st
 from flowcraft.workflows.replanning import revisions
 from flowcraft.workflows.purpose.execution_plan import prepare_purpose, purpose_manifest, purpose_progress, restore_computer_tasks, run_deliverables
 from flowcraft.workflows.purpose.task_progress import freeze_requirements, task_progress
+from flowcraft.workflows.purpose.goal_review import review_step
 
 
 class RunState(TypedDict):
@@ -53,9 +53,10 @@ class RunState(TypedDict):
 class ManualPause(RuntimeError):
     """The next graph node has made no tool or ledger calls."""
 
-    def __init__(self, before_step=None):
+    def __init__(self, before_step=None, *, goal_review=None):
         super().__init__()
         self.before_step = before_step
+        self.goal_review = goal_review
 
 
 def read_artifact(policy, resource):
@@ -88,7 +89,9 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
     builder = StateGraph(RunState)
     nodes = {node.id: node for node in validated.spec.nodes}
     material_cache = {}
-    contracts = (manifest or {}).get('purpose_workflow', {}).get('agents', {})
+    frozen = (manifest or {}).get('purpose_workflow', {})
+    contracts = frozen.get('agents', {})
+    checks = frozen.get('goal_checks', {})
     can_reuse = deliveries is not None and 'purpose_workflow' in manifest and bool(manifest.get('workflow_id'))
     breakpoints = set(control.breakpoint_report()['pause_before']) if control is not None else set()
     for node_id in validated.order:
@@ -101,6 +104,11 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
                 # The preceding graph superstep committed with synchronous durability.
                 control.check()
                 raise ManualPause(current_id if at_breakpoint else None)
+            if current_id in checks:
+                # Checked steps are gated before even a cached result or an action intent can be adopted.
+                issue = review_step(validated, policy, state['outputs'], current_id, frozen, control.check)
+                if issue:
+                    raise ManualPause(goal_review=issue)
             node = nodes[current_id]
             goal = isinstance(node, GoalNodeSpec)
             reuse_key, reused_from = None, None
@@ -226,7 +234,7 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
             return result
         builder.add_node(node_id, execute)
     if contracts:
-        route = ready_router(validated, policy, contracts)
+        route = ready_router(validated, policy, contracts, checked_steps=checks)
         destinations = [*validated.order, END]
         for source in [START, *validated.order]:
             builder.add_conditional_edges(source, route, destinations)
@@ -327,6 +335,8 @@ def saved_run(run_dir):
     spec = load_spec(run_dir / 'workflow.json')
     if manifest['run_id'] != run_dir.name or spec.digest != manifest['version']:
         raise Conflict('Saved workflow identity or version changed')
+    if 'purpose_workflow' not in manifest and (run_dir / 'authored-workflow.json').is_file():
+        raise Conflict('The admitted purpose workflow is missing from this run')
     return manifest, spec
 
 
@@ -490,7 +500,7 @@ def _calendar_create_unconfirmed(run_dir, spec):
 
 def _browser_binding(manifest):
     keys = ('run_id', 'version', 'workspace', 'browser_authorized', 'browser_collection', 'browser_sites',
-            'browser_detail_strategy', 'browser_rank_strategy')
+            'browser_detail_strategy', 'browser_rank_strategy', 'browser_page_strategy')
     return {key: manifest[key] for key in keys if key in manifest}
 
 
@@ -582,18 +592,22 @@ def snapshot_report(manifest, snapshot, ledger, error_type=None):
 
 
 def _update_breakpoint_report(report, control):
+    report.pop('goal_review', None)
     if control is not None:
         report.update(control.breakpoint_report())
     else:
         report.update(pause_before=[], invalidated_breakpoints=[])
     if control is None or report['status'] != 'PAUSED':
         report['paused_before'] = None
+        report.pop('goal_review', None)
     if report['status'] != 'PAUSED':
         report.pop('edit_waits_for_review', None)
 
 
 def continue_graph(validated, policy, manifest, run_dir, *, control, resume=False, expected_checkpoint=None,
                    plan_choice=None, plan_decision=None, paused_checkpoint=None, **options):
+    if 'purpose_workflow' not in manifest and control.setting('purpose_binding') is not None:
+        raise Conflict('The admitted purpose workflow is missing from this run')
     history = revisions.load_history(control, manifest)
     if history:
         from flowcraft.workflows.paused_edit import effective_manifest
@@ -732,10 +746,16 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                                             'revision_version': validated.spec.digest}, as_node=START)
             if plan_choice is not None:
                 selected = revise(before, plan_decision['failure'], plan_choice)
-                if isinstance(selected, revisions.DeclinedArchive):
+                if isinstance(selected, revisions.DeclinedRepair):
                     report = snapshot_report(manifest, before, ledger)
-                    report.update(status='REJECTED', error_type='ArchiveDeclined', archive_declined=selected.node_id,
-                                  failure=plan_decision['failure'], runtime=control.summary())
+                    archive = selected.kind == 'browser_archive'
+                    report.update(status='REJECTED', error_type='ArchiveDeclined' if archive else 'RepairDeclined',
+                                  failure=plan_decision['failure'], runtime=control.summary(),
+                                  plan_revisions=revisions.summarize_history(history))
+                    if archive:
+                        report['archive_declined'] = selected.node_id
+                    else:
+                        report['repair_declined'] = selected.kind
                     _update_breakpoint_report(report, control)
                     report['nodes'][selected.node_id] = 'REJECTED'
                     frozen = manifest['purpose_workflow']
@@ -745,7 +765,8 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                     if 'agents' in frozen:
                         report['business_agents'] = agent_progress(frozen, report, control=control)
                     write_json(run_dir / 'report.json', report)
-                    event('archive_declined', node=selected.node_id, checkpoint_id=checkpoint_id)
+                    event('archive_declined' if archive else 'repair_declined',
+                          node=selected.node_id, checkpoint_id=checkpoint_id)
                     return report, run_dir
                 if not isinstance(selected, revisions.AdoptedRevision):
                     raise Conflict('The selected plan adjustment is no longer available')
@@ -775,7 +796,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 event('run_resumed', checkpoint_id=paused_checkpoint)
         initial = None if resume else {'run_id': manifest['run_id'], 'version': manifest['version'],
                                         'outputs': {}, 'completed': []}
-        error_type = failure = paused_before = None
+        error_type = failure = paused_before = goal_review = None
         try:
             if event_callback and 'agents' in manifest.get('purpose_workflow', {}):
                 for update in graph.stream(initial, config, stream_mode='updates', durability='sync'):
@@ -788,6 +809,7 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
             error_type = type(error).__name__
             if isinstance(error, ManualPause):
                 paused_before = error.before_step
+                goal_review = error.goal_review
             if error_type not in {'ApprovalRequired', 'ManualPause'}:
                 failure = failure_for(error)
         if ((goal_authorization is not None and goal_run_unconfirmed(run_dir))
@@ -802,20 +824,27 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
         snapshot = graph.get_state(config)
         if error_type == 'ManualPause':
             checkpoint_id = snapshot.config.get('configurable', {}).get('checkpoint_id')
-            if not snapshot.next or not checkpoint_id or (paused_before is not None and snapshot.next != (paused_before,)):
+            paused_step = goal_review['step'] if goal_review else paused_before
+            if not snapshot.next or not checkpoint_id or (paused_step is not None and snapshot.next != (paused_step,)):
                 raise Conflict('No durable checkpoint is available for this pause')
             try:
-                control.record_manual_pause(checkpoint_id, paused_before=paused_before)
+                if goal_review:
+                    control.record_manual_pause(checkpoint_id, goal_review=goal_review)
+                else:
+                    control.record_manual_pause(checkpoint_id, paused_before=paused_before)
             except (RunCancelled, BudgetExceeded) as error:
                 error_type, failure = type(error).__name__, failure_for(error)
             else:
                 if paused_before is not None:
                     event('breakpoint_hit', node=paused_before, checkpoint_id=checkpoint_id)
+                if goal_review:
+                    event('goal_review_required', node=goal_review['step'], check=goal_review['kind'])
         decision = None
         if error_type == 'PlanDecisionRequired':
             decision = dict(snapshot.values['plan_blocks'][snapshot.next[0]])
             failure = decision['failure']
-        elif adaptive and failure and failure['code'] in {'DATA_INPUT_INVALID', 'PUBLIC_WEB_COVERAGE'} and error_type != 'ReplayBlocked':
+        elif (adaptive and failure and error_type != 'ReplayBlocked'
+              and revisions.repairable_failure(manifest, failure['code'])):
             try:
                 decision = revise(snapshot, failure)
             except (Conflict, Denied, OSError, RunCancelled, BudgetExceeded) as error:
@@ -826,7 +855,9 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                 step = decision['node_id']
                 blocks = {**snapshot.values.get('plan_blocks', {}), step: {**decision, 'failure': failure}}
                 state = {**snapshot.values, 'plan_blocks': blocks}
-                next_step = ready_router(validated, policy, manifest['purpose_workflow']['agents'])(state)
+                frozen = manifest['purpose_workflow']
+                next_step = ready_router(validated, policy, frozen['agents'],
+                                         checked_steps=frozen.get('goal_checks', {}))(state)
                 if next_step not in blocks and next_step != END:
                     saved = graph.update_state(config, state, as_node=START)
                     event('plan_decision_deferred', node=step, next_node=next_step)
@@ -835,6 +866,9 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
         if failure and snapshot.next:failure['node_id']=snapshot.next[0]
         report['failure']=failure
         if decision:
+            if revisions.supports_columns(manifest):
+                decision['repair_scope'] = revisions.repair_scope(
+                    validated.spec, snapshot.values['completed'], decision['node_id'])
             decision.update(revision=len(history), checkpoint_id=report['checkpoint_id'], failure=failure)
             report.update(status='NEEDS_REVIEW', error_type='PlanDecisionRequired', plan_decision=decision)
             report['nodes'][decision['node_id']] = 'NEEDS_REVIEW'
@@ -968,6 +1002,9 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
         manifest['browser_sites'] = browser_sites
         if collection_steps:
             manifest['browser_collection'] = {**browser_collection.binding(), 'steps': list(collection_steps)}
+            from flowcraft.workflows.replanning import pagination
+            if any(pagination.eligible(validated.inputs[step]) for step in collection_steps):
+                manifest['browser_page_strategy'] = pagination.STRATEGY
             if any(getattr(validated.inputs[step], 'rank_by', None) for step in collection_steps):
                 manifest['browser_rank_strategy'] = 'observed-rank-v1'
             if (manifest['browser_collection']['mode'] == 'public_interactive' and
@@ -1113,6 +1150,8 @@ def resume_workflow(run_dir, *, expected_version=None, expected_checkpoint=None,
                     or retry_unsent_model or retry_unknown_model is not None or plan_choice is not None):
                 raise Conflict('The paused checkpoint changed; refresh before continuing')
             expected_checkpoint = paused_checkpoint
+            if control.breakpoint_report().get('goal_review'):
+                raise Conflict('Review the business requirement and confirm a revised plan before continuing')
         decision = previous.get('plan_decision')
         if decision and len(revisions.load_history(control, manifest)) > decision['revision']:
             decision = None  # Adoption committed before the old decision was removed from the public report.
@@ -1385,6 +1424,7 @@ def workflow_status(run_dir: Path, *, _stopped=False):
     if content_control is not None and report['status'] in {'FAILED', 'INTERRUPTED', 'NEEDS_REVIEW'}:
         report.pop('model_failure', None)
         _apply_content_model_failure(report, content_control, manifest['content_processing']['steps'])
+    _update_breakpoint_report(report, control)
     frozen = manifest.get('purpose_workflow', {})
     if 'agents' in frozen:
         report['purpose_progress'] = purpose_progress(frozen['trace'], report)
@@ -1393,5 +1433,4 @@ def workflow_status(run_dir: Path, *, _stopped=False):
         report.update(runtime=control.summary())
         if 'requirements' in frozen:
             report['task_progress'] = task_progress(frozen['requirements'], report)
-    _update_breakpoint_report(report, control)
     return {**report, 'persisted_checkpoint_count': count}

@@ -28,11 +28,16 @@ from flowcraft.computer.private_desktop import DesktopAPI,enable_physical_dpi,va
 
 BASE=PROJECT_ROOT/'.runtime/vscode-cu'
 MODULE='flowcraft.diagnostics.vscode_probe'
-METHODS=('inventory','native-menu','native-char','native-edit','native-post','uia','cdp')
+METHODS=('inventory','native-menu','native-palette','native-char','native-edit','native-post','uia','cdp')
+VIEW_PROBE_RESULTS={'native-menu':'menu_passed','native-palette':'palette_passed'}
+SEEDED_METHODS={'native-edit',*VIEW_PROBE_RESULTS}
 EXPECTED='flowcraft vscode 12 中文🙂'
 EDIT_ORIGINAL='preserve this header\nstatus: X!\npreserve this footer\n'
 EDIT_AFTER_DELETE='preserve this header\nstatus: !\npreserve this footer\n'
 EDIT_EXPECTED='preserve this header\nstatus: 中文🙂!\npreserve this footer\n'
+PALETTE_PROMPT='Type the name of a command to run.'
+PALETTE_QUERY='Toggle Status Bar Visibility'
+PALETTE_COMMAND='View: Toggle Status Bar Visibility'
 DIRECTORIES={'--user-data-dir':'user-data','--extensions-dir':'extensions','--shared-data-dir':'shared-data',
              '--agent-plugins-dir':'agent-plugins','--agents-user-data-dir':'agents-data',
              '--agents-extensions-dir':'agents-extensions'}
@@ -75,7 +80,7 @@ def prepare(directory,method,software):
     for name in DIRECTORIES.values():(directory/name).mkdir()
     (directory/'workspace').mkdir();(directory/'user-data/User').mkdir()
     document=synthetic_document(directory)
-    document.write_bytes(EDIT_ORIGINAL.encode('utf-8') if method in {'native-edit','native-menu'} else b'')
+    document.write_bytes(EDIT_ORIGINAL.encode('utf-8') if method in SEEDED_METHODS else b'')
     settings={'window.title':'FlowCraft VSCode '+directory.name+' ${activeEditorShort}',
               'window.restoreWindows':'none','workbench.startupEditor':'none','workbench.tips.enabled':False,
               'files.autoSave':'off','files.eol':'\n','files.insertFinalNewline':False,
@@ -84,6 +89,10 @@ def prepare(directory,method,software):
               'window.menuBarVisibility':'visible','chat.disableAIFeatures':True,
               'telemetry.telemetryLevel':'off','update.mode':'none','extensions.autoUpdate':False,
               'extensions.autoCheckUpdates':False,'workbench.enableExperiments':False}
+    if method=='native-palette':
+        settings.update({'workbench.statusBar.visible': True, 'workbench.reduceMotion': 'on',
+                         'workbench.commandPalette.showAskInChat': False,
+                         'workbench.commandPalette.experimental.enableNaturalLanguageSearch': False})
     durable_json(directory/'user-data/User/settings.json',settings)
     env=private_environment(directory);argv_dir=directory/'home/.vscode';argv_dir.mkdir()
     durable_json(argv_dir/'argv.json',{})
@@ -298,14 +307,16 @@ def native_actions(directory,request,identity,check,result):
     result['initial_editor_text']=initial_text[:200]
     if request['method']=='inventory':result['inventory_passed']=True;return
     menu_only=request['method']=='native-menu'
-    seeded=request['method'] in {'native-edit','native-menu'}
+    seeded=request['method'] in SEEDED_METHODS
     document=checked_synthetic_document(directory,request['document']) if seeded else Path(request['document'])
     original=EDIT_ORIGINAL.encode('utf-8') if seeded else b''
-    expected=(EDIT_EXPECTED if seeded else EXPECTED).encode('utf-8')
     if seeded:
         if document.read_bytes()!=original:raise Conflict('Seeded VS Code document has unexpected bytes')
         result['seeded_sha256']=hashlib.sha256(original).hexdigest()
     elif initial_text:raise Conflict('Synthetic VS Code document was not empty')
+    if request['method']=='native-palette':
+        run_command_palette(target,a11y,document,original,result)
+        return
     if menu_only:
         open_and_close_file_menu(target,a11y,result)
         items=a11y.items();_,info=a11y.editor()
@@ -334,6 +345,7 @@ def native_actions(directory,request,identity,check,result):
     else:
         edit_empty_document(target,hwnd,observe,a11y,element,request,result)
     result['input_passed']=True;result['final_frame']=target.observe()
+    expected=(EDIT_EXPECTED if seeded else EXPECTED).encode('utf-8')
     save_native_document(target,a11y,document,original,expected,result)
 
 
@@ -368,8 +380,9 @@ def save_menu_items(a11y):
             if i['name'] in {'Save','Save File','Save Ctrl+S'} and i['role'] in {50000,50011}]
 
 
-def click_menu_item(target,info,verify):
-    frame=target.observe();left,top,right,bottom=info['rect'];x,y,_,_=frame['geometry']
+def click_menu_item(target,info,verify,*,frame=None):
+    if frame is None:frame=target.observe()
+    left,top,right,bottom=info['rect'];x,y,_,_=frame['geometry']
     if right<=left or bottom<=top:raise Conflict('Owned VS Code menu item is not visible')
     target.click(frame['frame_id'],int((left+right)/2-x),int((top+bottom)/2-y),verify=verify)
 
@@ -382,6 +395,120 @@ def open_and_close_file_menu(target,a11y,result):
     click_menu_item(target,file_menu(a11y),lambda:not save_menu_items(a11y))
     result['menu_closed_frame']=target.observe()
     result['menu_closed_verified']=True
+
+
+def visible_accessibility(a11y):
+    items = []
+    for element, info in a11y.items():
+        left, top, right, bottom = info['rect']
+        if info['enabled'] and right > left and bottom > top:
+            items.append((element, info))
+    return items
+
+
+def palette_field(items):
+    fields = [(element, info) for element, info in items
+              if info['role'] in {50003, 50004} and info['name'] == PALETTE_PROMPT]
+    if len(fields) > 1:
+        raise Conflict('VS Code Command Palette input is ambiguous')
+    return fields[0] if fields else None
+
+
+def palette_rows(items):
+    lists = [info for _, info in items if info['role'] == 50008 and info['name'] == PALETTE_PROMPT
+             and 'monaco-list' in info['class'].split()]
+    if len(lists) != 1:
+        return []
+    left, top, right, bottom = lists[0]['rect']
+    rows = []
+    for _, info in items:
+        if info['role'] == 50007 and 'monaco-list-row' in info['class'].split():
+            row_left, row_top, row_right, row_bottom = info['rect']
+            if left <= row_left < row_right <= right and top <= row_top < row_bottom <= bottom:
+                rows.append(info)
+    return rows
+
+
+def palette_menu_items(items):
+    return [info for _, info in items if info['role'] in {50000, 50011}
+            and ' '.join(info['name'].replace('…', '...').split()) in {
+                'Command Palette...', 'Command Palette... Ctrl+Shift+P'}]
+
+
+def workbench_parts(items, name):
+    return [info for _, info in items if info['class'].split()[:2] == ['part', name]]
+
+
+def run_command_palette(target, a11y, document, original, result):
+    """Run the fixed workbench presentation command in the isolated profile."""
+    def editor_unchanged():
+        editor, _ = a11y.editor()
+        text = a11y.text(editor).replace('\r\n', '\n')
+        return text == original.decode('utf-8').rstrip('\n') and document.read_bytes() == original
+
+    frame = target.observe()
+    items = visible_accessibility(a11y)
+    views = [info for _, info in items if info['role'] == 50011 and info['name'] == 'View'
+             and info['class'] == 'menubar-menu-button']
+    editors = workbench_parts(items, 'editor')
+    if (len(views) != 1 or len(editors) != 1 or len(workbench_parts(items, 'statusbar')) != 1
+            or palette_menu_items(items) or palette_field(items) or not editor_unchanged()):
+        raise Conflict('VS Code Command Palette probe did not find its initial workbench state')
+    initial_editor_bottom = editors[0]['rect'][3]
+
+    def visible_palette_menu():
+        return palette_menu_items(visible_accessibility(a11y))
+
+    click_menu_item(target, views[0], lambda: len(visible_palette_menu()) == 1, frame=frame)
+    frame = target.observe()
+    choices = visible_palette_menu()
+    if len(choices) != 1:
+        raise Conflict('VS Code Command Palette menu entry is unavailable or ambiguous')
+
+    def ready_search_field():
+        items = visible_accessibility(a11y)
+        field = palette_field(items)
+        if not field or a11y.text(field[0]) != '>':
+            return None
+        # Chromium exposes the input's active descendant as the UIA focus.
+        active_rows = [row for row in palette_rows(items) if row['focused'] and 'focused' in row['class'].split()]
+        return field[1] if field[1]['focused'] or len(active_rows) == 1 else None
+
+    click_menu_item(target, choices[0], lambda: ready_search_field() is not None, frame=frame)
+    result['palette_opened_verified'] = True
+    frame = target.observe()
+    result['palette_opened_frame'] = frame
+    info = ready_search_field()
+    if not info:
+        raise Conflict('VS Code Command Palette lost its verified search input')
+    left, top, right, bottom = info['rect']
+    x, y, _, _ = frame['geometry']
+    receiver, _ = target.native.hit((left + right) // 2 - x, (top + bottom) // 2 - y)
+
+    def matching_command():
+        items = visible_accessibility(a11y)
+        field = palette_field(items)
+        if not field or a11y.text(field[0]) != '>' + PALETTE_QUERY:
+            return None
+        rows = [info for info in palette_rows(items) if info['name'].split(', ', 1)[0] == PALETTE_COMMAND]
+        return rows[0] if len(rows) == 1 else None
+
+    target.type_text(frame['frame_id'], receiver, PALETTE_QUERY, verify=lambda: matching_command() is not None)
+    frame = target.observe()
+    result.update(palette_search_verified=True, palette_results_frame=frame, palette_query=PALETTE_QUERY)
+    command = matching_command()
+    if not command:
+        raise Conflict('VS Code Command Palette no longer has a unique matching command')
+
+    def command_applied():
+        items = visible_accessibility(a11y)
+        editors = workbench_parts(items, 'editor')
+        return (not palette_field(items) and not workbench_parts(items, 'statusbar') and len(editors) == 1
+                and editors[0]['rect'][3] > initial_editor_bottom and editor_unchanged())
+
+    click_menu_item(target, command, command_applied, frame=frame)
+    result.update(palette_command_verified=True, palette_command=PALETTE_COMMAND,
+                  editor_text_unchanged=True, final_frame=target.observe(), palette_passed=True)
 
 
 def save_native_document(target,a11y,document,original,expected,result):
@@ -486,7 +613,7 @@ def worker(directory,*,cleanup=False):
     return result
 
 
-def run(method='inventory',*,software=False):
+def run(method='inventory',*,software=False,correlate_pointer_motion=False):
     import psutil,win32gui,win32process
     directory=BASE/str(uuid.uuid4());args,_,document=prepare(directory,method,software)
     api=DesktopAPI();name='FlowCraft-'+uuid.uuid4().hex;host=api.input_name()
@@ -495,7 +622,8 @@ def run(method='inventory',*,software=False):
              'owner':{'pid':os.getpid(),'created':psutil.Process().create_time()}}
     durable_json(directory/'request.json',request)
     result={'method':method,'directory':str(directory),'model_calls':0,'input_desktop_changed':False,'target_escaped_to_host':False}
-    monitor=InputIsolationMonitor();desktop=process=None;owned={}
+    monitor=InputIsolationMonitor(correlate_pointer_motion=correlate_pointer_motion)
+    desktop=process=None;owned={}
     try:
         with monitor:
             desktop=api.create(name)
@@ -554,10 +682,13 @@ def run(method='inventory',*,software=False):
         child = result.get('worker', {})
         effect = (child.get('inventory_passed') if method == 'inventory' else
                   child.get('input_passed') is True and child.get('save_passed') is True)
-        if method in {'native-edit','native-menu'}:
-            verified = (child.get('menu_passed') is True if method=='native-menu' else
-                        effect and child.get('in_document_edit_verified') is True)
-            expected = EDIT_ORIGINAL if method=='native-menu' else EDIT_EXPECTED
+        if method in SEEDED_METHODS:
+            if method=='native-edit':
+                verified = effect and child.get('in_document_edit_verified') is True
+                expected = EDIT_EXPECTED
+            else:
+                verified = child.get(VIEW_PROBE_RESULTS[method]) is True
+                expected = EDIT_ORIGINAL
             result['exact_file_bytes_verified']=False
             if verified:
                 try:
@@ -575,16 +706,21 @@ def run(method='inventory',*,software=False):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--method',choices=METHODS,default='inventory')
+    parser.add_argument('--no-pointer-motion', action='store_true', help='Skip mouse device timing correlation; still check cursor, focus and foreground changes')
     parser.add_argument('--software-rendering',action='store_true');parser.add_argument('--worker',type=Path,help=argparse.SUPPRESS)
     parser.add_argument('--cleanup',type=Path,help=argparse.SUPPRESS);args=parser.parse_args(argv);enable_physical_dpi()
     if args.cleanup:return 0 if worker(args.cleanup,cleanup=True) else 1
     if args.worker:worker(args.worker);return 0
-    with executor_lock(PROJECT_ROOT/'.runtime/workflows'):result=run(args.method,software=args.software_rendering)
-    print(json.dumps({'report':str(Path(result['directory'])/'report.json'),'result':result.get('worker',{}).get('error_type','completed'),
-                      **({'menu_passed':result.get('worker',{}).get('menu_passed',False),
-                          'document_unchanged':result.get('exact_file_bytes_verified',False)}
-                         if args.method=='native-menu' else
-                         {key:result.get('worker',{}).get(key,False) for key in ('input_passed','save_passed')}),
+    with executor_lock(PROJECT_ROOT/'.runtime/workflows'):
+        result=run(args.method,software=args.software_rendering,correlate_pointer_motion=not args.no_pointer_motion)
+    child=result.get('worker',{})
+    if args.method in VIEW_PROBE_RESULTS:
+        key=VIEW_PROBE_RESULTS[args.method]
+        effects={key:child.get(key,False),'document_unchanged':result.get('exact_file_bytes_verified',False)}
+    else:
+        effects={key:child.get(key,False) for key in ('input_passed','save_passed')}
+    print(json.dumps({'report':str(Path(result['directory'])/'report.json'),'result':child.get('error_type','completed'),
+                      **effects,
                       'desktop_released':result['desktop_released'],
                       **{key:result[key] for key in ('task_verified','cleanup_confirmed','isolation_observed',
                                                      'protected_processes_retained','passed')}},ensure_ascii=False))

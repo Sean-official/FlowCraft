@@ -14,6 +14,7 @@ from io import BytesIO
 import json
 import re
 import sqlite3
+import time
 from threading import Lock
 from typing import TypedDict
 from weakref import WeakKeyDictionary
@@ -26,15 +27,18 @@ from langsmith import tracing_context
 
 from flowcraft.execution.file_policy import Conflict, Denied, DesktopStopped, ReplayBlocked, Unsupported
 from flowcraft.execution.failures import tagged
-from flowcraft.computer.control_query import in_viewport, match_controls, normalized
+from flowcraft.computer.window_messages import WindowRenderUnavailable
+from flowcraft.computer.control_query import in_viewport, match_controls, normalized, scope_complete
+from flowcraft.computer.decision_evidence import DecisionEvidence, control_schema
+from flowcraft.computer.button_recovery import ButtonRecovery
 from flowcraft.computer.diagnostic_stages import diagnostic, failure_point
 from flowcraft.computer.session import NeedsApproval, ObservationChanged, UnavailablePreparation, safe, write_new
 from flowcraft.computer.protocol import (DECISION_DENIALS, LIST_FOCUS_UNCONFIRMED, SCRIPTED_ACTIONS,
-                                      ComputerAction, Observation, action_schema)
+                                      ComputerAction, Observation, VerificationEvidence, action_schema)
 from flowcraft.records import json_digest as digest
 from flowcraft.artifacts.preview_frames import MAX_BYTES
 from flowcraft.models.gateway import ModelError, content_image_token_reserve
-from flowcraft.models.metering import call_json, public_metrics as _metrics
+from flowcraft.models.metering import call_json
 from flowcraft.execution.control import BudgetExceeded, RunCancelled
 
 
@@ -42,8 +46,10 @@ SYSTEM_PROMPT = """You choose ONE bounded computer action using the JSON schema.
 Only the host's observed target IDs and current frame_id are valid. Coordinates
 are pixels in this window image, never the main screen. Use literal printable
 text, explicit insert/replace, and only the listed finite navigation keys.
-Prefer the observed target ID when a matching control is listed. Use coordinates
-for a click only when no usable target ID is available. For drag, target and
+Prefer the observed target ID when a matching control is listed. In controls mode
+there is no image: leave all coordinates null. Search the controls first. If you
+need visual evidence, return blocked with text evidence_insufficient. In combined
+mode use coordinates for a click only when no usable target ID is available. For drag, target and
 destination must be two listed controls with drag capability in the same list.
 The host uses each control's center unless you supply x,y and/or to_x,to_y inside
 the respective control. Prefer centers because explicit points can become stale
@@ -58,7 +64,7 @@ Match a list item's container_id to the shown list's ID to distinguish identical
 labels. To see more already visible rows, use inspect_list with that container ID
 and its list_items.next_page as list_page. This changes only the observation view.
 Use scroll when the needed rows are outside the viewport. Select via click, and
-use open only when the chosen row lists open among its capabilities.
+use open only when the chosen target lists open among its capabilities.
 Use find_controls with text to locate a visible label, role, or
 container and label even when the overview is truncated. A zero-match search
 returns the current overview. Choose an offered method or try a different search;
@@ -151,7 +157,14 @@ class _ControlPage:
 
 def _visible_controls(capture, *, include_disabled=False):
     visible = {}
+    entries = capture.private.get('entries', {}) if isinstance(capture.private, dict) else {}
     for control in sorted(capture.controls, key=_visual_order):
+        # Window titles can contain paths. Standard chrome is not an application
+        # command and must not make a custom drawing surface look actionable.
+        info = entries.get(control.id, {}).get('info', {})
+        if (control.role in {'window', 'titlebar'}
+                or any(parent.get('role') == 'titlebar' for parent in info.get('ancestors', ()))):
+            continue
         x, y, width, height = control.bounds
         if ((control.enabled or include_disabled) and not control.sensitive and 0 < len(control.id) <= 100
                 and x >= 0 and y >= 0 and width > 0 and height > 0
@@ -310,7 +323,7 @@ class ComputerDecider:
         return self._decide(session, observation, goal, history, step=step)
 
     def _decide(self, session, observation, goal, history, *, step, after_observation_change=False, list_view=None,
-                control_query=None, route_feedback=()):
+                control_query=None, route_feedback=(), evidence=None):
         goal = _goal(goal)
         if type(step) is not int or not 1 <= step <= 32:
             raise ValueError('Computer decision step must be bounded')
@@ -333,16 +346,17 @@ class ComputerDecider:
         screenshot = private.get('screenshot_only') is True
         if screenshot and (not trusted or self.review_screenshot is None):
             raise Denied('Screenshot-only model decisions require a reviewed synthetic task frame')
-        if trusted and not screenshot and (private.get('scope_complete') is False or private.get('controls_truncated')
-                        or private.get('root_info', {}).get('controls_truncated')):
+        if trusted and not screenshot and not scope_complete(observation.capture):
             raise tagged(Denied('The private frame cannot be checked for sensitive controls'),
                          'CU_WINDOW_CONTROLS_INCOMPLETE')
         if trusted and (private.get('sensitive_observed') or any(control.sensitive for control in observation.capture.controls)):
             raise Denied('A window containing a sensitive control is outside the synthetic frame grant')
         if screenshot:
+            file_open = private.get('file_open_target')
             public = {'session_id': observation.session_id, 'frame_id': observation.frame_id, 'mode': 'screenshot_only',
                       'width': observation.capture.width, 'height': observation.capture.height,
-                      'coordinate_space': 'window_image_pixels', 'controls': []}
+                      'coordinate_space': 'window_image_pixels',
+                      'controls': [file_open.public()] if file_open is not None else []}
             screenshot_keys = tuple(getattr(private.get('screenshot_access'), 'keys', ()))
             if screenshot_keys:
                 public['available_keys'] = list(screenshot_keys)
@@ -351,7 +365,10 @@ class ComputerDecider:
                 public['working_copy_changed'] = changed
         else:
             public = _public(observation, synthetic=trusted, list_view=list_view, control_query=control_query)
-        picture = _image(session, observation) if trusted else None
+        mode = (evidence or DecisionEvidence()).choose(public, trusted=trusted, screenshot_only=screenshot)
+        if not screenshot:
+            public['mode'] = mode
+        picture = _image(session, observation) if trusted and mode != 'controls' else None
         if screenshot:
             key = (observation.session_id, digest(observation.capture.binding), observation.sha256)
             if key != self.reviewed_screenshot:
@@ -376,7 +393,7 @@ class ComputerDecider:
             )
         context['observation'] = public
         prompt = json.dumps(context, ensure_ascii=False)
-        schema = action_schema()
+        schema = control_schema(public) if mode == 'controls' else action_schema()
         system_prompt = SCREENSHOT_PROMPT if screenshot else SYSTEM_PROMPT
         if screenshot:
             system_prompt += (' Set intent to a short description of the visible target and the business step you are attempting. '
@@ -386,6 +403,12 @@ class ComputerDecider:
             schema['properties']['intent'] = {'anyOf':[{'type':'string','maxLength':120},{'type':'null'}]}
             fields = ('action', 'frame_id', 'x', 'y', 'mouse_button', 'effect_region', 'text', 'intent')
             screenshot_actions = ['click', 'wait', 'finish', 'blocked']
+            if file_open is not None:
+                fields += ('target',)
+                screenshot_actions.append('open')
+                system_prompt += (' The listed File menu target offers open to show the standard file dialog.'
+                                  ' Choose open and its target ID if needed for the task; leave x and y null.'
+                                  ' The host supplies the registered input file inside that dialog.')
             if screenshot_keys:
                 fields += ('key',)
                 screenshot_actions.append('press_key')
@@ -403,15 +426,18 @@ class ComputerDecider:
         cached, maximum = session.control.begin_model(request_id, bound, desired_output=self.max_output_tokens)
         if cached is not None:
             raise ReplayBlocked('A completed decision is a digest, not replayable computer input')
-        session.event('agent_model_reserved', {'step': step, 'frame_id': observation.frame_id, 'image_sent': picture is not None})
+        session.event('agent_model_reserved', {'step': step, 'frame_id': observation.frame_id,
+                                               'input_mode': mode, 'image_sent': picture is not None})
         # No retry: exceptions retain the durable IN_FLIGHT paid reservation.
         answer, metering = call_json(
             self.gateway, prompt, image_data_url=picture, schema=schema,
             **({'image_detail': 'high'} if screenshot else {}),
             system_prompt=system_prompt, max_output_tokens=maximum,
             record=lambda receipt: session.control.record_model_call(request_id, receipt),
-            role='computer', template='computer_screenshot_v2' if screenshot else 'computer_decision_v4', schema_version=2 if screenshot else 1,
+            role='computer', template={'screenshot': 'computer_screenshot_v2', 'combined': 'computer_decision_v5',
+                                       'controls': 'computer_controls_v1'}[mode], schema_version=2 if screenshot else 1,
         )
+        rule = 'fields'
         try:
             if not isinstance(answer, dict) or set(answer) != set(schema['required']):
                 raise ValueError('Incomplete decision')
@@ -422,11 +448,17 @@ class ComputerDecider:
                     raise ValueError('Invalid screenshot intent')
                 if intent:
                     intent = ''.join(c for c in ' '.join(intent.split()) if c.isprintable())[:120]
+            rule = 'parameters'
             action = ComputerAction.model_validate(answer)
-            if action.action in SCRIPTED_ACTIONS:
-                raise ValueError('Selection is reserved for scripted tasks')
+            rule = 'method'
+            if action.action in SCRIPTED_ACTIONS or action.action not in schema['properties']['action']['enum']:
+                raise ValueError('Action is not offered by this observation')
+            rule = 'frame'
             if action.frame_id != observation.frame_id:
                 raise ValueError('Another frame')
+            rule = 'target'
+            if mode == 'controls' and action.spatial:
+                raise ValueError('Coordinates require an observed image')
             if screenshot and (action.action not in screenshot_actions
                                or action.action == 'press_key' and action.key not in screenshot_keys
                                or action.action == 'click' and (action.x is None or action.y is None)):
@@ -437,30 +469,41 @@ class ComputerDecider:
                 shown = {item['id']: item['capabilities'] for item in public['controls'] if item['capabilities']}
                 if any(target is not None and target not in shown for target in (action.target, action.destination)):
                     raise ValueError('Unobserved target')
+                if mode == 'controls' and action.target is not None:
+                    method = {'type_text': f'type_text.{action.mode}',
+                              'key_combo': f'key_combo.{action.shortcut}'}.get(action.action, action.action)
+                    if (method not in shown[action.target] or
+                            action.destination is not None and 'drag' not in shown[action.destination]):
+                        raise ValueError('Control does not offer this method')
                 if action.action == 'open' and 'open' not in shown.get(action.target, ()):
                     raise ValueError('Target does not offer a verified open action')
+            rule = 'bounds'
             if any(x >= public['width'] or y >= public['height'] for x,y in action.points):
                 raise ValueError('Out of bounds')
         except Exception:
             session.control.complete_model(request_id, metering,
-                {'state': 'INVALID_DECISION', 'model_metrics': metering})
+                {'state': 'INVALID_DECISION', 'rule': rule, 'model_metrics': metering})
+            session.event('agent_decision_rejected', {'step': step, 'input_mode': mode, 'rule': rule})
             raise tagged(Denied('Model returned an invalid or unobserved computer action'), 'COMPUTER_INVALID_MODEL_ACTION') from None
         redacted = action.redacted()
         session.control.complete_model(request_id, metering,
             {'state': 'VALIDATED', 'action': redacted, 'action_digest': digest(redacted),
              'model_metrics': metering})
-        if screenshot and action.action in {'click', 'press_key'}:
+        if screenshot and action.action in {'click', 'press_key', 'open'}:
             choice = {'requested_intent': intent, 'width': public['width'], 'height': public['height']}
             if action.action == 'click':
                 with Image.open(BytesIO(observation.capture.png), formats=('PNG',)) as frame:
                     rgb = frame.convert('RGB').getpixel((action.x, action.y))
                 choice.update(x=action.x, y=action.y, mouse_button=action.mouse_button or 'left',
                               pixel_before_rgb=list(rgb))
-            else:
+            elif action.action == 'press_key':
                 choice['key'] = action.key
+            else:
+                choice['target'] = action.target
             self.screenshot_choices[step] = choice
         session.control.check()
-        session.event('agent_decision_validated', {'step': step, 'action_digest': digest(redacted), 'action': action.action})
+        session.event('agent_decision_validated', {'step': step, 'action_digest': digest(redacted),
+                                                   'action': action.action, 'input_mode': mode})
         return action
 
 
@@ -481,13 +524,13 @@ def _record_control_query(session, observation, action, seen, progress, step):
 
 
 def _decide_action(decider, session, observation, goal, history, *, step, after_observation_change=False,
-                   list_view=None, control_query=None, route_feedback=()):
+                   list_view=None, control_query=None, route_feedback=(), evidence=None):
     decide = decider.decide
     # Custom and scripted deciders keep their existing method contract.
-    if (after_observation_change or list_view is not None or control_query or route_feedback) and getattr(decide, '__func__', None) is ComputerDecider.decide:
+    if getattr(decide, '__func__', None) is ComputerDecider.decide and callable(getattr(decider, '_decide', None)):
         return decider._decide(session, observation, goal, history, step=step,
                                after_observation_change=after_observation_change, list_view=list_view, control_query=control_query,
-                               route_feedback=route_feedback)
+                               route_feedback=route_feedback, evidence=evidence)
     action = decide(session, observation, goal, history, step=step)
     if action.action == 'inspect_list' and getattr(decide, '__func__', None) is not ComputerDecider.decide:
         _requested_list_view(action, _public(observation, list_view=list_view))
@@ -496,6 +539,22 @@ def _decide_action(decider, session, observation, goal, history, *, step, after_
 
 def _window_scope(observation):
     return observation.session_id, observation.capture.scope, digest(observation.capture.binding)
+
+
+def _decision_frame(session):
+    """A blank render can be transient. Never retry an action or a failed post-dispatch capture."""
+    for attempt, delay in enumerate((0, .12, .25)):
+        if delay:
+            session.control.check()
+            time.sleep(delay)
+        if session.status.get('state') != 'ACTIVE':
+            raise Conflict('Session stopped while waiting for a decision frame')
+        try:
+            return session.observe()
+        except WindowRenderUnavailable:
+            if attempt == 2:
+                raise
+            session.event('agent_waiting_for_frame', {'reason': 'render_unavailable'})
 
 
 def _recovery_scope(session, origin, error, *, ready_state='ACTIVE'):
@@ -593,7 +652,8 @@ def run_computer_agent(session, decider, goal, verifier, *, max_steps:int=8):
     if session in _CONTINUATIONS:
         raise ReplayBlocked('This live session already has a computer agent')
     context = {'goal_digest': hashlib.sha256(goal.encode('utf-8')).hexdigest(), 'segment': 0,
-               'last': None, 'pending_action': None, 'lock': Lock(), 'unavailable': {}}
+               'last': None, 'pending_action': None, 'lock': Lock(), 'unavailable': {}, 'evidence': DecisionEvidence(),
+               'button_recovery': ButtonRecovery()}
     _CONTINUATIONS[session] = context
     progress = {'session_id': session_id, 'step': 0, 'verified_actions': 0, 'frame_id': None,
                 'phase': 'CONTINUE', 'history': []}
@@ -658,7 +718,10 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
     except FileExistsError:
         raise ReplayBlocked('A computer agent checkpoint cannot restart GUI input or paid decisions') from None
     transient = {'action': pending_action} if pending_action is not None else {}
-    rejected = _CONTINUATIONS[session]['unavailable']
+    context = _CONTINUATIONS[session]
+    rejected = context['unavailable']
+    evidence = context['evidence']
+    buttons = context['button_recovery']
     seen_queries = set()
 
     def checked(stage, operation, *args, **kwargs):
@@ -685,8 +748,18 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
         session.control.check()
         scope = transient.get('recovery_scope')
         stage = 'reobserve' if scope is not None else 'observe'
-        observation = checked(stage, session.observe)
+        # A verified local action can finish from its complete post-action
+        # observation. Never offer this shortcut to a new model decision.
+        readback = transient.pop('local_readback', None)
+        observation = buttons.frame(session)
+        if readback and scope is None:
+            observation = checked(stage, verifier.local_readback, readback)
+        if observation is None:
+            observation = checked(stage, _decision_frame, session)
         checked(stage, _check_recovery_scope, observation, scope)
+        if hasattr(verifier, 'ready_observation'):
+            observation = checked(stage, verifier.ready_observation, observation, after_input=bool(state['verified_actions']))
+            checked(stage, _check_recovery_scope, observation, scope)
         seen_queries.clear()
         transient['observation'] = observation
         progress['frame_id'] = observation.frame_id
@@ -707,10 +780,20 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
         step = state['step'] + 1
         recovered = transient.pop('recovery_scope', None) is not None
         after_observation_change = recovered and not transient.pop('route_unavailable', False)
-        action = _decide_action(decider, session, observation, goal, state['history'], step=step,
-                                after_observation_change=after_observation_change,
-                                list_view=transient.pop('list_view', None), control_query=transient.pop('control_query', None),
-                                route_feedback=tuple(rejected.values()))
+        action = buttons.take(session, observation, step)
+        if action is None and not rejected and not state['verified_actions'] and hasattr(verifier, 'local_action'):
+            action = verifier.local_action(observation)
+            if action is not None:
+                context['local_step'] = step
+                event = 'host_selection_proposed' if getattr(verifier, 'selection', None) else 'host_state_change_proposed'
+                session.event(event, {'step': step, 'frame_id': observation.frame_id})
+        if action is None:
+            if decider is None:
+                raise NoProgress('No local action can satisfy the current check')
+            action = _decide_action(decider, session, observation, goal, state['history'], step=step,
+                                    after_observation_change=after_observation_change,
+                                    list_view=transient.pop('list_view', None), control_query=transient.pop('control_query', None),
+                                    route_feedback=tuple(rejected.values()), evidence=evidence)
         progress['step'] = step
         if action.action == 'inspect_list':
             transient['list_view'] = (action.target, action.list_page)
@@ -719,13 +802,27 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
             transient['control_query'] = _record_control_query(session, observation, action, seen_queries, progress, step)
             return {'step':step, 'phase':'INSPECT_LIST'}
         if action.action == 'blocked':
+            if evidence.request_image(session, observation, action, step, max_steps):
+                transient['recovery_scope'] = _window_scope(observation)
+                transient['route_unavailable'] = True
+                return {'step': step, 'phase': 'CONTINUE'}
             session.event('agent_blocked', {'step':step, 'reason':action.text, 'frame_id':observation.frame_id})
             progress['stop_reason'] = action.text
             raise NoProgress('Decision maker found no supported next step')
         transient['action'] = action
         if action.action == 'finish':
-            fresh = checked('reobserve', session.observe)
+            fresh = checked('reobserve', _decision_frame, session)
+            checked('reobserve', _check_recovery_scope, fresh, _window_scope(observation))
             if getattr(verifier, 'on_finish', verifier)(fresh) is not True:
+                # A premature finish sent no input. Give the planner one fresh look, never replay a prefix.
+                if (step < max_steps and not state['verified_actions']
+                        and getattr(verifier, 'reconsider_finish', lambda: False)()):
+                    scope = _window_scope(observation)
+                    transient['recovery_scope'] = scope
+                    transient['route_unavailable'] = True
+                    rejected['finish'] = {'step': step, 'action': 'finish', 'status': 'condition_not_met'}
+                    session.event('agent_finish_not_confirmed', {'step': step, 'frame_id': fresh.frame_id})
+                    return {'step':step, 'phase':'CONTINUE'}
                 raise Conflict('Host verification did not confirm computer task completion')
             progress['frame_id'] = fresh.frame_id
             return {'step': progress['step'], 'frame_id': fresh.frame_id, 'phase': 'SUCCEEDED'}
@@ -749,11 +846,17 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
         session.control.check()
         action = transient.pop('action')
         origin = session.current
+        local = context.get('local_step') == state['step']
         resuming_approval = approval_digest is not None and pending_action is action
         try:
             refreshed = checked('refresh', session.refresh, action)
+            if local and verifier.local_action(session.current) != refreshed:
+                raise ObservationChanged('Local target is no longer unique and eligible')
         except (ObservationChanged, UnavailablePreparation) as error:
-            return reobserve(state, origin, action, error, resuming_approval=resuming_approval)
+            result = reobserve(state, origin, action, error, resuming_approval=resuming_approval)
+            if isinstance(error, ObservationChanged) and not local:
+                buttons.after_refresh_change(session, origin, action)
+            return result
         session.control.check()
         if resuming_approval:
             session.event('agent_approval_resuming', {'step': state['step'], 'approval_digest': approval_digest, 'segment': segment})
@@ -775,11 +878,19 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
             if key in result:
                 summary[key] = result[key]
         history = [*state['history'], summary][-8:]
-        if result.get('state') == 'VERIFIED':
+        dispatched = result.get('state') == 'VERIFIED' and bool(result.get('action_id'))
+        if dispatched:
             rejected.clear()
-        progress.update(verified_actions=state['verified_actions'] + int(result.get('state') != 'OBSERVED'), history=history,
+            evidence.verified_action()
+            buttons.verified_action()
+            if (local and callable(getattr(verifier, 'local_readback', None))
+                    and result.get('verification') in {VerificationEvidence.TARGET_SELECTED.value,
+                                                       VerificationEvidence.TOGGLE_CHANGED.value,
+                                                       VerificationEvidence.EXPANSION_CHANGED.value}):
+                transient['local_readback'] = result.get('after_frame_id')
+        progress.update(verified_actions=state['verified_actions'] + int(dispatched), history=history,
                         frame_id=result.get('after_frame_id', refreshed.frame_id))
-        session.event('agent_step_observed' if summary['state']=='OBSERVED' else 'agent_step_verified', summary)
+        session.event('agent_step_verified' if dispatched else 'agent_step_observed', summary)
         return {'verified_actions': progress['verified_actions'], 'frame_id': progress['frame_id'],
                 'history': history, 'phase': 'CONTINUE'}
 
@@ -788,7 +899,9 @@ def _run_segment(session, decider, goal, verifier, *, max_steps, progress, segme
     graph.add_node('decide', _checkpoint_safe(decide));graph.add_node('act', _checkpoint_safe(act))
     graph.add_edge(START, 'act' if pending_action is not None else 'observe')
     graph.add_conditional_edges('observe', lambda state: END if state['phase'] == 'SUCCEEDED' else 'decide')
-    graph.add_conditional_edges('decide', lambda state: {'SUCCEEDED': END, 'INSPECT_LIST': 'decide', 'ACT': 'act'}[state['phase']])
+    graph.add_conditional_edges('decide', lambda state: {
+        'SUCCEEDED': END, 'INSPECT_LIST': 'decide', 'ACT': 'act', 'CONTINUE': 'observe',
+    }[state['phase']])
     graph.add_edge('act', 'observe')
     error_type = pause_digest = failure_code = None
     try:

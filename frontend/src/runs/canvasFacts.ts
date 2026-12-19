@@ -3,11 +3,12 @@ import {visibleFilename,type NodeFact} from '../workflows/purpose/nodeFacts';
 import {displayNodeStatus,runFailure} from './failures';
 import {formatRecordGroupName,projectResultPath,resolveExecutionStep} from './runLabels';
 import {isCompletedNodeStatus,nodeArtifact,type Run} from './types';
+import type {BackgroundSummary} from './BackgroundActivity';
 
 type Inserted=Record<string,{id:string;parent?:string}>;
 
 /** Use execution identities only for lookup. Preview rows are never total row counts. */
-export function canvasRunFacts(run:Run|null,workspace?:string,inserted?:Inserted){
+export function canvasRunFacts(run:Run|null,workspace?:string,inserted?:Inserted,background?:Map<string,BackgroundSummary>){
   const facts=new Map<string,NodeFact>();
   if(!run||run.format_retired)return facts;
   const failure=runFailure(run);
@@ -17,12 +18,19 @@ export function canvasRunFacts(run:Run|null,workspace?:string,inserted?:Inserted
     const key=added?canvasNodeId(added.id,added.parent)
       :origin?.step?canvasNodeId(origin.step,origin.node):origin?.node??id;
     const state=displayNodeStatus(run,id);
+    const step=background?.get(id);
+    if(step?.runId===run.run_id && step.version===run.version && (step.app||step.phase)){
+      facts.set(key,{label:'应用',value:step.app||'后台应用',applicationStep:step});
+    }
     const decision=run.plan_decision;
     const collection=run.browser_collection_progress?.[id];
     const output=run.outputs[id];
     const asset=nodeArtifact(output)?output:output?.path;
     if(decision?.node_id===id){
       facts.set(key,{label:'需确认',value:decision.kind==='browser_archive'?'是否使用归档资料'
+        :decision.kind==='browser_page'?'是否从第 '+decision.page_number+' 页继续'
+        :decision.kind==='chart_type'?'是否改用条形图'
+        :decision.kind==='column_binding'?'确认'+(decision.column_usage||'使用')+'列'
         :decision.options?.length?'请选择要处理的数据':'请核对计划调整'});
     }else if(state==='UNKNOWN'||state==='MODEL_UNCONFIRMED'){
       facts.set(key,{label:'待核对',value:'先检查上次操作是否生效'});
@@ -51,6 +59,12 @@ export function canvasRunFacts(run:Run|null,workspace?:string,inserted?:Inserted
   }
   for(const change of run.plan_revisions??[]){
     if(change.superseded||!change.selected)continue;
+    if(change.method==='column_binding'){
+      const origin=run.purpose_trace?.steps[change.node_id];
+      const key=origin?.step?canvasNodeId(origin.step,origin.node):origin?.node??change.node_id;
+      if(!facts.has(key))facts.set(key,{label:'已调整',value:change.selected,detail:change.reason});
+      continue;
+    }
     if(change.replacement_tool==='json.select'){
       const origin=run.purpose_trace?.steps[change.node_id];
       const key=origin?.step?canvasNodeId(origin.step,origin.node):origin?.node??change.node_id;

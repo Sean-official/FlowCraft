@@ -33,10 +33,14 @@ def scenario(count):
 
 
 def measurements(monitor):
-    return {key: monitor.get(key) for key in (
+    summary = {key: monitor.get(key) for key in (
         "sample_count", "sample_errors", "observed_change_counts", "no_input_changes_observed",
         "first_change_ms", "max_cursor_distance_px", "elapsed_seconds",
     )}
+    for key in ("pointer_motion", "isolation_diagnostics"):
+        if key in monitor:
+            summary[key] = monitor[key]
+    return summary
 
 
 def summarize(result, evidence, monitor, count=2):
@@ -61,11 +65,11 @@ def summarize(result, evidence, monitor, count=2):
     }
 
 
-def run_case(count, seconds=0):
+def run_case(count, seconds=0, *, correlate_pointer_motion=False):
     with tempfile.TemporaryDirectory(dir=BASE) as folder:
         path = Path(folder) / "task.json"
         path.write_text(json.dumps(scenario(count)), encoding="utf-8")
-        with InputIsolationMonitor() as monitor:
+        with InputIsolationMonitor(correlate_pointer_motion=correlate_pointer_motion) as monitor:
             started = time.monotonic()
             result = run_file(path, "native-fixture")
             if result.get("passed"):
@@ -78,9 +82,11 @@ def run_case(count, seconds=0):
     return {"directory": str(directory), **summary}
 
 
-def diagnose(seconds):
+def diagnose(seconds, *, correlate_pointer_motion=False):
     phases = {}
-    with InputIsolationMonitor() as overall:
+    overall = (InputIsolationMonitor(correlate_pointer_motion=True)
+               if correlate_pointer_motion else InputIsolationMonitor())
+    with overall:
         with InputIsolationMonitor() as idle:
             time.sleep(seconds)
         phases["idle"] = {"input_monitor": measurements(idle.report())}
@@ -101,13 +107,42 @@ def diagnose(seconds):
     return {"report": str(path), **report}
 
 
+def observe_pointer(seconds):
+    """Test the mouse timing signal only. Do not launch a CU worker or persist this reading."""
+    with InputIsolationMonitor(correlate_pointer_motion=True) as monitor:
+        time.sleep(seconds)
+    result = measurements(monitor.report())
+    motion = result['pointer_motion']
+    available = motion['status'] == 'available' and motion.get('release_confirmed') is True
+    if not available or result['sample_errors']:
+        note = '采样不可用或不完整，本次无法判断鼠标变化来源。'
+    elif not result['observed_change_counts']['cursor']:
+        note = '本次未观察到指针移动，无法检验移动时的关联效果。'
+    else:
+        count = result['observed_change_counts']['cursor']
+        matched = motion['device_correlated_changes']
+        note = (f'观察到 {count} 次指针位置变化，{matched} 次与鼠标设备的相对移动信号同时出现，'
+                f'{count-matched} 次来源不明。时间重合不能确定操作者。')
+    return {'mode':'observation_only', 'sampling_ok': available and not result['sample_errors'],
+            'message':note, 'input_monitor':result}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--diagnose", action="store_true", help="Compare idle, observe, replace and full input.")
+    mode.add_argument("--observe-pointer", action="store_true", help="Check pointer motion correlation without launching an application")
     mode.add_argument("--check", action="store_true", help="Check Windows driver imports without launching any window.")
     parser.add_argument("--seconds", type=int, choices=range(1, 121), metavar="N", default=12)
+    parser.add_argument('--no-pointer-motion', action='store_true', help='Skip mouse device timing correlation; still check cursor, focus and foreground changes')
     args = parser.parse_args()
+    if args.observe_pointer:
+        if args.no_pointer_motion:
+            parser.error('--observe-pointer needs device timing correlation')
+        print(f'仅观察鼠标移动 {args.seconds} 秒。可以正常移动鼠标，不会启动应用或发送输入。', flush=True)
+        sample = observe_pointer(args.seconds)
+        print(json.dumps(sample, ensure_ascii=False))
+        return 0 if sample['sampling_ok'] else 2
     ready = native_runtime_available()
     if args.check or not ready:
         print(json.dumps({"runtime_available": ready, "started": False,
@@ -115,7 +150,8 @@ def main():
                           "请在 Windows 上运行 scripts/bootstrap.ps1 安装后台组件，再重新检查。"}, ensure_ascii=False))
         return 0 if ready else 2
     BASE.mkdir(parents=True, exist_ok=True)
-    summary = diagnose(args.seconds) if args.diagnose else run_case(2)
+    summary = (diagnose(args.seconds, correlate_pointer_motion=not args.no_pointer_motion) if args.diagnose
+               else run_case(2, correlate_pointer_motion=not args.no_pointer_motion))
     print(json.dumps(summary, ensure_ascii=False))
     return 0 if summary["passed"] else 1
 

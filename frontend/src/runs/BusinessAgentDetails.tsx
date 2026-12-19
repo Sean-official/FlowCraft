@@ -11,6 +11,13 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
 }) {
   const ports=purposeInputs(node);
   return <>
+    {Object.entries(agent.ready_inputs??{}).map(([name,ref],index)=>{
+      const {operation}=resolveExecutionStep(run.purpose_document,run.purpose_trace,ref.node);
+      const task=operation?.kind==='content'?operation.instruction.trim().split(/[。！？\n]/,1)[0]:undefined;
+      const source=task&&task.length<=38?`「${task}」`:purposeSourceLabel(run.purpose_document,run.purpose_trace,ref);
+      const label=ports.find(port=>port.name===name)?.label||`材料 ${index+1}`;
+      return source?<p key={name}>「{label}」已就绪 · 来自{source}</p>:null;
+    })}
     {Object.entries(agent.waiting_inputs).map(([name,ref],index)=>{
       const label=ports.find(port=>port.name===name)?.label;
       const source=purposeSourceLabel(run.purpose_document,run.purpose_trace,ref);
@@ -22,7 +29,8 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
     }).join('、')}</p>}
     <ul aria-label="实际执行的步骤">{Object.entries(agent.steps).map(([id,step])=>{
       const {operation}=resolveExecutionStep(run.purpose_document,run.purpose_trace,id);
-      const title=operation?purposeNodeTitle(operation):runToolLabel(step.tool);
+      const title=operation&&(operation.kind!==undefined||operation.tool===step.tool)
+        ?purposeNodeTitle(operation):runToolLabel(step.tool);
       const recipe=editable&&fixedRecipe(editable,run,node.id,id);
       const materials=operation?.kind==='content'?Object.entries(operation.inputs):[];
       const materialLabel=(name:string)=>{
@@ -30,6 +38,7 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
         return index<0?'本次绑定的材料':materials[index][1].label?.trim()||`材料 ${index+1}`;
       };
       return <li key={id}>{title} · {step.reused_from?'使用上次保存的结果':STATUS[step.status]||'状态未记录'}
+        {step.decision?.status==='SUCCEEDED'&&<p>AI 在授权范围内选择工具，输出格式已通过检查。</p>}
         {!!step.unconfirmed_requests&&<small> · 有 {step.unconfirmed_requests} 次请求的结果需核对</small>}
         {!!step.decision?.tool_calls.length&&<details className="intermediate-files"><summary>查看材料处理记录</summary>
           <ol>{step.decision.tool_calls.map(call=><li key={call.number}>

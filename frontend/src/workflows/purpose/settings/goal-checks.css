@@ -1,0 +1,13 @@
+.goal-settings { min-width:0; color:var(--text); }
+.goal-settings summary { cursor:pointer; font-weight:600; }
+.goal-settings summary svg { margin-inline:2px 6px; vertical-align:-3px; color:var(--primary); }
+.goal-body, .goal-field-edit, .goal-requirement { display:grid; min-width:0; gap:9px; overflow-wrap:anywhere; }
+.goal-body { padding-block:9px 2px; }
+.goal-body p { margin:0; color:var(--muted); font-size:12px; line-height:1.6; }
+.goal-requirement { padding:9px 10px; border-radius:7px; background:var(--primary-soft); line-height:1.5; }
+.goal-actions, .goal-path-segment { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.goal-actions .button, .goal-path-segment .button { font-size:12px; min-height:29px; padding:4px 8px; }
+.goal-path-segment select { flex:0 0 86px; min-width:0; }
+.goal-path-segment input { flex:1 1 80px; min-width:0; }
+.goal-settings label.goal-join-choice { display:flex; gap:8px; align-items:flex-start; line-height:1.6; }
+.goal-settings label.goal-join-choice input { flex:0 0 auto; width:15px; height:15px; margin-top:3px; accent-color:var(--primary); }

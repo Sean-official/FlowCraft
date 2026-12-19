@@ -26,13 +26,36 @@
 .paused-plan-edit .paused-plan-suggestion-note { margin-top: 9px; }
 
 .paused-plan-edit .paused-plan-impact { max-height: none; overflow: visible; }
-.paused-plan-impact-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.paused-plan-impact-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .paused-plan-impact-heading h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .paused-plan-impact-heading .button { margin-left: auto; padding: 3px 8px; min-height: 26px; font-size: 12px; }
 .paused-plan-edit .paused-plan-impact-heading p { margin: 0; }
+.impact-change-key { display: flex; gap: 6px; flex-wrap: wrap; }
+.impact-change-key:empty { display: none; }
+.impact-change-link {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px;
+  border: 0; border-radius: 5px; background: transparent; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--text);
+}
+.impact-change-link[data-change=added] { --change-color: var(--change-added); }
+.impact-change-link[data-change=removed] { --change-color: var(--change-removed); }
+.impact-change-link[data-change=changed] { --change-color: var(--review); }
+.impact-change-link::before {
+  content: ''; width: 17px; height: 13px; border: 2px dashed var(--change-color); border-radius: 4px;
+  background: color-mix(in srgb, var(--change-color) 9%, var(--surface));
+}
+.impact-change-link[data-change=changed]::before { border-style: solid; }
+.impact-change-link:hover { background: color-mix(in srgb, var(--change-color) 10%, var(--surface)); }
+.impact-change-link:focus-visible { outline: 2px solid var(--change-color); outline-offset: 1px; }
+.paused-plan-impact .impact-field-summary {
+  display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 5px 0 7px;
+}
+.impact-field-summary :is(strong,span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.impact-field-summary strong { max-width: 45%; color: var(--text); }
+.impact-field-summary small { flex: none; font-size: inherit; }
 .paused-plan-impact-scroll {
   margin-top: 7px;
-  max-height: min(29vh, 235px);
+  max-height: min(36vh, 333px);
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -43,6 +66,43 @@
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+.paused-impact-steps { min-width: 0; margin-top: 9px; }
+.paused-impact-view-heading { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-bottom: 5px; font-size: 12px; }
+.paused-impact-view-heading .button { margin-left: auto; min-height: 24px; padding: 2px 7px; font-size: 11px; }
+.impact-edge-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: 11px; }
+.impact-edge-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.impact-edge-legend span::before { content: ''; width: 17px; border-top: 2px solid var(--wire, var(--primary)); }
+.impact-edge-legend [data-kind=order]::before { border-top: 2px dashed var(--order-wire, var(--muted)); }
+.impact-graph-scroll {
+  max-width: 100%; min-width: 0; overflow: auto; background: var(--canvas);
+  border: 1px solid var(--border); border-radius: 7px;
+}
+.impact-graph-surface { position: relative; margin-inline: auto; }
+.impact-graph-edges { display: block; position: absolute; inset: 0; pointer-events: none; }
+.impact-graph-edge { fill: none; stroke: var(--wire, var(--primary)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.impact-graph-edge[data-kind=order] { stroke: var(--order-wire, var(--muted)); stroke-dasharray: 4 4; }
+.impact-graph-arrow { fill: var(--wire, var(--primary)); }
+.impact-graph-arrow[data-kind=order] { fill: var(--order-wire, var(--muted)); }
+.impact-graph-region { position: absolute; inset: 0; pointer-events: none; }
+.paused-plan-impact .impact-graph-region ul { margin: 0; }
+.impact-graph-region li { position: absolute; pointer-events: auto; }
+.impact-graph-node {
+  width: 100%; height: 100%; box-sizing: border-box; display: flex; flex-direction: column;
+  align-items: flex-start; justify-content: center; gap: 3px; padding: 4px 7px; overflow: hidden;
+  text-align: left; font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-inline-start: 3px solid var(--plan-mark); border-radius: 6px;
+}
+.impact-graph-node[data-direct-change] { border-block-color: var(--review, #906cb9); border-inline-end-color: var(--review, #906cb9); }
+button.impact-graph-node:hover { border-color: var(--primary); background: var(--primary-soft); }
+.impact-graph-node-label {
+  max-width: 100%; font-size: 12px; line-height: 15px; font-weight: 600; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
+}
+.impact-graph-node-marks { display: flex; align-items: center; gap: 3px; flex: none; }
+.impact-graph-node .paused-plan-mark { padding: 0 2px; font-size: 11px; line-height: 16px; }
+.impact-graph-scroll:focus-visible, .impact-graph-node:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.impact-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.paused-impact-removed { margin-top: 7px; }
 .paused-plan-diff { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 9px; font-size: 12px; }
 .paused-plan-diff caption { text-align: left; margin-bottom: 5px; font-weight: 600; }
 .paused-plan-diff :is(th,td) { text-align: left; vertical-align: top; overflow-wrap: anywhere; padding: 5px 6px; border-bottom: 1px solid var(--border); }
@@ -64,15 +124,20 @@
   .paused-plan-edit .paused-plan-diff :is(th,td) { padding:3px 6px; }
 }
 .paused-plan-impact-groups section[data-plan-mark] { border-top: 3px solid var(--plan-mark, var(--border)); }
-.paused-invalidated-stops { margin-top: 8px; padding: 6px 8px; color: #733507; background: #fff4e6; border-radius: 6px; }
+.paused-plan-impact-groups section[data-plan-mark=removed] { border: 1px dashed var(--plan-mark); background: var(--plan-mark-bg); }
+.paused-invalidated-stops { margin-top: 8px; padding: 6px 8px; color: var(--warning); background: var(--warning-bg); border-radius: 6px; }
+.paused-plan-impact .paused-invalidated-stops ul {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 3px; max-height: 12vh; overflow: auto; overflow-wrap: anywhere;
+}
 
 .paused-plan-mark { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border-radius: 5px;
   font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--plan-mark); background: var(--plan-mark-bg); }
 .paused-plan-impact-groups li .paused-plan-mark { margin-inline-start: 4px; }
-[data-plan-mark=changed] { --plan-mark: #61419a; --plan-mark-bg: #eee6f9; }
-[data-plan-mark=recalculate] { --plan-mark: #8c460a; --plan-mark-bg: #fff0d6; }
-[data-plan-mark=retained] { --plan-mark: #12613c; --plan-mark-bg: #e0f1e7; }
-[data-plan-mark=pending] { --plan-mark: #415577; --plan-mark-bg: #e9eff7; }
-[data-plan-mark=affected] { --plan-mark: #305fa4; --plan-mark-bg: #e4eefb; }
-.purpose-card[data-paused-plan~='changed']:not(.selected):not(.has-problem) { border-color: #906cb9; }
-.purpose-card[data-paused-plan~='recalculate']:not([data-paused-plan~='changed']):not(.selected):not(.has-problem) { border-color: #b77936; }
+[data-plan-mark=changed] { --plan-mark: var(--review, #61419a); --plan-mark-bg: var(--review-bg, #eee6f9); }
+[data-plan-mark=recalculate] { --plan-mark: var(--warning); --plan-mark-bg: var(--warning-bg); }
+[data-plan-mark=retained] { --plan-mark: var(--success); --plan-mark-bg: var(--success-bg); }
+[data-plan-mark=pending] { --plan-mark: var(--muted); --plan-mark-bg: var(--node-pending, var(--panel)); }
+[data-plan-mark=affected] { --plan-mark: var(--node-input, #305fa4); --plan-mark-bg: color-mix(in srgb, var(--plan-mark) 12%, var(--surface)); }
+[data-plan-mark=removed] { --plan-mark: var(--change-removed); --plan-mark-bg: var(--panel); }
+.purpose-card[data-paused-plan~='changed']:not([data-change]):not(.selected):not(.has-problem) { border-color: var(--review, #906cb9); }
+.purpose-card[data-paused-plan~='recalculate']:not([data-change]):not([data-paused-plan~='changed']):not(.selected):not(.has-problem) { border-color: var(--warning); }

@@ -42,7 +42,7 @@
   stroke-width: 4px;
   stroke-linejoin: round;
 }
-.wire-pattern[data-wire=order] { color: var(--muted) !important; }
+.react-flow__edge:not(.preview-added) .wire-pattern[data-wire=order] { color: var(--muted) !important; }
 .purpose-graph:not([data-density=detail]) .wire-pattern text { font-size: 15px; }
 .purpose-graph[data-density=overview] .workflow-boundary strong { font-size: 18px; }
 .purpose-graph[data-density=overview] .workflow-boundary small { font-size: 14px; }
@@ -51,7 +51,7 @@
 .purpose-graph[data-flowing]:not([data-boundary-selection=end]) .react-flow__edge:not(.wire-active) { opacity: .52; }
 .purpose-graph[data-boundary-selection=end] .react-flow__edge.wire-active { opacity: 1; }
 .wire-active .react-flow__edge-path { stroke-width: 2.4; }
-.wire-active .wire-pattern[data-wire=order] { color: var(--primary) !important; }
+.react-flow__edge.wire-active .wire-pattern[data-wire=order] { color: var(--primary) !important; }
 @keyframes workflow-wire-travel {
   0% { offset-distance: 0%; opacity: 0; }
   6%, 94% { opacity: 1; }

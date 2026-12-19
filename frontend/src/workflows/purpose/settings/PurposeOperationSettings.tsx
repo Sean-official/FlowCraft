@@ -8,6 +8,7 @@ import {
 } from '../../ValidationField';
 import WorkspaceFileField from '../../../workspace/WorkspaceFileField';
 import AgentToolSettings from './AgentToolSettings';
+import GoalCheckSettings from './GoalCheckSettings';
 import {JsonExtractionFields, MatchColumnField, TableExtractionFields} from './ExtractionFieldSettings';
 import {resolveTableColumnSource} from '../extractionRules';
 import {OperationModePicker} from './OperationModePicker';
@@ -165,6 +166,7 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
     </details>}
     {!node.kind&&!historical&&<OperationModePicker node={node} graph={graph} subflow={subflow} parent={parent}
       outerGraph={outerGraph} readOnly={readOnly} onChange={onChange}/>}
+    {!node.kind&&!historical&&<GoalCheckSettings key={node.id+':'+tool} node={node} readOnly={readOnly} onChange={onChange}/>}
     {node.kind === 'computer' && <>
       <label className="parameter">要操作的应用
         <select value={node.capability} disabled={readOnly} {...invalidControl(capabilityProblem, problemId)} onChange={event => {
@@ -174,7 +176,7 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
           <option value="">选择已授权应用</option>
           {node.capability && !capabilities?.some(item => item.id === node.capability) && <option value={node.capability}>此应用当前不可用</option>}
           {capabilities?.map((item,index) => <option key={item.id} value={item.id}>
-            {item.choiceLabel || (item.name||`应用 ${index+1}`)+ ' · '+item.format.toUpperCase()}</option>)}
+            {item.choiceLabel || (item.name||`应用 ${index+1}`)+ ' · '+(item.terminal_only?'核对界面状态':item.format.toUpperCase())}</option>)}
         </select>
       </label>
       <ValidationFieldMessage id={problemId} message={capabilityProblem} />
@@ -190,6 +192,7 @@ export function PurposeOperationSettings({node, graph, outerGraph, parent, subfl
           onChange={event => onChange({...node, task: event.target.value})} />
       </label>
       <ValidationFieldMessage id={problemId} message={taskProblem} />
+      {terminal && <p>按授权时指定的界面状态核验。任务完成后会留下核验记录，无需另存文件。</p>}
       {((!historical && capability?.video_content_check) || node.verify_observation) && <label className="parameter">
         <span><input type="checkbox" checked={node.verify_observation === 'video_content'} disabled={readOnly || historical}
           onChange={event => onChange({...node, verify_observation: event.target.checked ? 'video_content' as const : undefined})} />

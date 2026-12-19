@@ -55,7 +55,7 @@ function AuthoringEdge({id,source,target,sourceX,sourceY,targetX,targetY,sourceP
   const problem=data?.problem;
   return <>
     <BaseEdge id={id} path={path} markerEnd={markerEnd} style={change||problem?{
-      ...style,stroke:change==='added'&&!problem?'#28665d':'#ae4242',strokeDasharray:'5 4',strokeWidth:2.2,
+      ...style,stroke:problem?'var(--danger)':change==='added'?'var(--change-added)':'var(--change-removed)',strokeDasharray:'5 4',strokeWidth:2.2,
     }:style}/>
     {(actions||change||problem)&&<EdgeLabelRenderer>
       <div className="authoring-edge-label" style={{left:x,top:y}}>

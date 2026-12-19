@@ -1,3 +1,4 @@
+import {businessGoalLabel} from '../../workflows/purpose/settings/GoalCheckSettings';
 import {Check, CircleAlert, LoaderCircle, Pause, X} from 'lucide-react';
 import {purposeInputs} from '../../workflows/purpose/operationCatalog';
 import {nodeFacts} from '../../workflows/purpose/nodeFacts';
@@ -64,15 +65,16 @@ function extractionParameters(operation:PurposeOperation|undefined) {
 
 function GoalChecklist({progress}: {progress:TaskProgress}) {
   if (!progress.total) return null;
-  const states = {PENDING:'待核对', VERIFIED:'已核对', MISSING:'缺少结果', UNAVAILABLE:'归档不可用'};
+  const states = {PENDING:'待核对', VERIFIED:'已核对', MISSING:'缺少结果', UNAVAILABLE:'归档不可用',NEEDS_REVIEW:'需核对'};
   return <footer aria-label="目标与交付核对">
     <header><h3>目标与交付</h3><span>已核对 {progress.verified}/{progress.total}</span></header>
     {progress.items.map((item,index) => <div className="goal-check" key={index} data-state={item.state}>
-      <span>{item.kind==='completion'?'条件':'交付'}</span>
+      <span>{item.kind==='business'?'要求':item.kind==='completion'?'条件':'交付'}</span>
       <span>{item.label}</span>
       <strong>{states[item.state]}</strong>
     </div>)}
-    {progress.state==='NEEDS_REVIEW' && <p>请检查未完成的步骤和交付记录。</p>}
+    {progress.state==='NEEDS_REVIEW' && <p>{progress.items.some(item=>item.state==='NEEDS_REVIEW')
+      ?'有步骤不符合核对要求，请查看差异并调整计划。':'请检查未完成的步骤和交付记录。'}</p>}
     {progress.state==='VERIFIED' && <p>已找到计划要求的证据和交付记录，内容是否符合预期请查看结果。</p>}
   </footer>;
 }
@@ -83,22 +85,27 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
   const steps = schedule.map((id,index) => {
     const added = run?.plan_revisions?.find(change => !change.superseded && change.added_steps.includes(id));
     const swapped = run?.plan_revisions?.find(change => !change.superseded && change.node_id === id && change.replacement_tool);
+    const rebound = run?.plan_revisions?.filter(change => !change.superseded && change.node_id === id &&
+      ['column_binding','chart.bar','browser.pagination','browser.archive'].includes(change.method)).at(-1);
     const {owner,operation}=resolveExecutionStep(workflow,trace,added?.node_id??id);
     const label = swapped?.replacement_tool === 'json.select' ? EXTRACTION_LABEL
       : added?.method === 'json.select' ? EXTRACTION_LABEL
       : added ? runToolLabel(added.method)
       : operation ? purposeNodeTitle(operation) : `第 ${index+1} 步`;
-    const description=swapped?.reason ?? (added ? (added.method==='json.select'&&added.selected ? `从「${formatRecordGroupName(added.selected)}」取出表格` : '')
+    const description=rebound?.reason ?? swapped?.reason ?? (added ? (added.method==='json.select'&&added.selected ? `从「${formatRecordGroupName(added.selected)}」取出表格` : '')
       : operation ? purposeNodeDetail(operation) : '');
     const materials=operation&&!added&&!run?stepMaterials(workflow,owner,operation):[];
     const detail=materials.some(material=>material.endsWith(' · '+description)||material.endsWith('/'+description))?'':description;
-    const parameters=!added&&!swapped&&extractionParameters(operation);
+    const parameters=!added&&!swapped&&!rebound&&extractionParameters(operation);
     const authoredTarget = !added&&operation?.kind !== 'content' && operation?.inputs.target;
     const projectTarget=typeof authoredTarget==='string'&&!isManagedArtifactPath(authoredTarget)?authoredTarget:undefined;
     const target = run ? runWriteTarget(run,id)??projectTarget : projectTarget;
     const checks = owner?.kind === 'purpose' && !added
       ? Object.entries(trace?.purposes[owner.id]?.evidence ?? {})
         .filter(([, ref]) => ref.node === id).map(([key]) => owner.completion[key]) : [];
+    if(!run&&!added&&operation&&!operation.kind&&operation.goal_checks){
+      checks.push(...operation.goal_checks.map(businessGoalLabel));
+    }
     let status = displayNodeStatus(run ?? null, id) ?? 'PENDING';
     if (status === 'BLOCKED' && (run?.plan_decision || ['RUNNING', 'QUEUED', 'PAUSING', 'PAUSED', 'WAITING_APPROVAL'].includes(run?.status ?? ''))) {
       status = 'PENDING';

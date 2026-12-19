@@ -353,10 +353,10 @@ def _selection_satisfied(capture, selector, action, target):
     return target.text_selection == selection
 
 
-def _settling_frames(session, settle_seconds):
+def settling_frames(session, settle_seconds, *, initial_frame=None):
     """Wait on a single owned window. Never repeat a dispatch during a wait."""
     deadline = time.monotonic() + settle_seconds
-    frame = session.observe()
+    frame = initial_frame if initial_frame is not None else session.observe()
     initial = frame.capture
     while True:
         yield frame
@@ -370,10 +370,10 @@ def _settling_frames(session, settle_seconds):
             raise _TargetConflict('target_changed')
 
 
-def _observe_targets(session, step, settle_seconds, *, located=None):
+def _observe_targets(session, step, settle_seconds, *, located=None, initial_frame=None):
     pinned = None
     reason = 'target_missing'
-    for frame in _settling_frames(session, settle_seconds):
+    for frame in settling_frames(session, settle_seconds, initial_frame=initial_frame):
         try:
             if pinned is None:
                 pinned = _located_pins(frame.capture, located, step.target)
@@ -393,7 +393,7 @@ def _confirm_field(session, step, before, action, settle_seconds):
     pinned = {}
     if _unique_target(before.capture, step.target, pinned=pinned).id != action.target:
         raise _TargetConflict('target_changed')
-    for observed in _settling_frames(session, settle_seconds):
+    for observed in settling_frames(session, settle_seconds):
         if (observed.capture.binding, observed.capture.scope) != (before.capture.binding, before.capture.scope):
             raise _TargetConflict('target_changed')
         try:
@@ -462,7 +462,7 @@ def expectation_result(capture: Capture, expected: TaskExpectation) -> bool | No
     return True if all(value is True for value in results) else None
 
 
-def _checks(observation, expectations):
+def terminal_checks(observation, expectations):
     checks = []
     for index, expected in enumerate(expectations):
         results = _condition_results(observation.capture, expected)
@@ -478,7 +478,26 @@ def _checks(observation, expectations):
     return checks
 
 
-def run_background_task(session, task: BackgroundTask | dict) -> dict:
+def _selection_terminal_frame(session, task, history):
+    """A verified selection already has a post-input observation with a pinned target."""
+    if not history or history[-1]['state'] != 'VERIFIED':
+        return None
+    frame_id = history[-1].get('selection_readback_frame_id')
+    if not frame_id or frame_id != history[-1].get('after_frame_id'):
+        return None
+    step = task.steps[-1]
+    field = 'selected' if step.action == 'select_item' else 'text_selection'
+    for expected in task.expect:
+        if (expected.target != step.target or expected.model_fields_set - {'target', field, 'present'}
+                or expected.present is False or expected.selected is False):
+            return None
+    frame = session.reusable_observation(frame_id)
+    if frame is not None and all(expectation_result(frame.capture, item) is True for item in task.expect):
+        return frame
+    return None
+
+
+def run_background_task(session, task: BackgroundTask | dict, *, initial_frame_id=None) -> dict:
     """Start a plan once. Only explicit same-session approval resume may continue."""
     task = BackgroundTask.model_validate(
         task.model_dump(exclude_unset=True) if isinstance(task, BackgroundTask) else task
@@ -504,7 +523,7 @@ def run_background_task(session, task: BackgroundTask | dict) -> dict:
             raise ReplayBlocked("An unknown desktop effect needs review")
         context.update(task=task, next_step=0, pending=None, scroll_search=None, located=None)
         context["used"].add(task_digest)
-        return _run_segment(session, context, task_digest)
+        return _run_segment(session, context, task_digest, initial_frame_id=initial_frame_id)
     finally:
         context["lock"].release()
 
@@ -542,7 +561,7 @@ def resume_background_task(session, task: BackgroundTask | dict, *, action_diges
         context["lock"].release()
 
 
-def _run_segment(session, context, task_digest, *, action_digest=None):
+def _run_segment(session, context, task_digest, *, action_digest=None, initial_frame_id=None):
     task = context["task"]
     result = {
         "state": "FAILED",
@@ -602,8 +621,12 @@ def _run_segment(session, context, task_digest, *, action_digest=None):
                     continue
             else:
                 reason = "observation_failed"
+                # Only a caller's immediately preceding selection preflight can
+                # seed step zero. Resume always follows the approval rebind path.
+                initial = (session.reusable_observation(initial_frame_id)
+                           if index == 0 and selecting and initial_frame_id else None)
                 before, target, destination = _observe_targets(session, step, task.settle_seconds,
-                                                               located=context['located'])
+                                                               located=context['located'], initial_frame=initial)
                 params = step.parameters(getattr(session, 'artifact_fields', None))
                 action = ComputerAction(
                     frame_id=before.frame_id,
@@ -660,13 +683,14 @@ def _run_segment(session, context, task_digest, *, action_digest=None):
             context.update(next_step=index + 1, located=None)
         index = len(task.steps)
         reason = "final_observation_failed"
-        for final in _settling_frames(session, task.settle_seconds):
+        verified = _selection_terminal_frame(session, task, result['history'])
+        for final in settling_frames(session, task.settle_seconds, initial_frame=verified):
             reason = "final_verification_failed"
             located = context['located']
             if located and any(expected.target == located.selector for expected in task.expect):
                 pins = _located_pins(final.capture, located, located.selector)
                 _unique_target(final.capture, located.selector, pinned=pins)
-            result['checks'] = _checks(final, task.expect)
+            result['checks'] = terminal_checks(final, task.expect)
             if all(item['passed'] for item in result['checks']):
                 break
         result["failures"] = [

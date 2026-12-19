@@ -44,7 +44,13 @@ class ThreadBoundBackend:
         if 'error' in outcome:raise outcome['error']
         return outcome.get('result')
     def check(self):return self.invoke(self.backend.check)
+    def can_reuse_frame(self, capture):
+        check = getattr(self.backend, 'can_reuse_frame', None)
+        return callable(check) and self.invoke(check, capture)
     def capture(self):return self.invoke(self.backend.capture)
+    def unchanged_wait_target(self, capture, target):
+        check = getattr(self.backend, 'unchanged_wait_target', None)
+        return callable(check) and self.invoke(check, capture, target)
     def prepare(self,action,observation):
         original=self.invoke(self.backend.prepare,action,observation)
         readback = original.readback_on_failure

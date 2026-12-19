@@ -7,11 +7,13 @@ Execution impact and cache invalidation are computed separately by paused_edit.
 import json
 
 from flowcraft.workflows.definition import TOOLS
+from flowcraft.workflows.purpose.goal_contracts import describe_goal
 
 
 _FIELDS = {
     "name": "名称",
     "goal": "目标",
+    "goal_checks": "核对要求",
     "purpose": "目的",
     "task": "任务",
     "instruction": "处理要求",
@@ -79,6 +81,11 @@ def _name(node):
 
 
 def _format(key, value):
+    if key == "goal_checks":
+        return "、".join(describe_goal(g) for g in value or []) or "未设置"
+    if key == "selection" and isinstance(value, str):
+        path = json.loads(value)
+        return " › ".join(f"第 {part + 1} 项" if type(part) is int else f"「{part}」" for part in path) or "整个对象"
     if value is None:
         return "不限" if key in {"where", "limit"} else "未设置"
     if key == "where" and isinstance(value, list):
@@ -106,7 +113,8 @@ def _format(key, value):
         if "value" in value:
             return _format("", value["value"])
         if key == "types":
-            return "、".join(f"{name}（{kind}）" for name, kind in value.items())
+            types = {"number": "数值", "text": "文字", "date": "日期", "boolean": "是或否"}
+            return "、".join(f"{name}（{types.get(kind, kind)}）" for name, kind in value.items())
         return f"{len(value)} 项配置"
     if isinstance(value, list):
         return "、".join(_format("", item) for item in value) or "无"
@@ -155,7 +163,7 @@ def describe_changes(previous, candidate):
             prefix = _name(b) + " · " if owner else ""
             if (a.get("tool"), a.get("kind")) != (b.get("tool"), b.get("kind")):
                 add(scope, prefix + "操作", _name(a), _name(b))
-            metadata = ("name", "goal", "purpose", "completion", "outputs")
+            metadata = ("name", "goal", "goal_checks", "purpose", "completion", "outputs")
             for prior, updated in (
                 ({k: a[k] for k in metadata if k in a}, {k: b[k] for k in metadata if k in b}),
                 (_inputs(a), _inputs(b)),

@@ -17,6 +17,7 @@ from flowcraft.computer.window_messages import BackgroundWindow, NativeWindow, W
 from flowcraft.records import durable_json
 from flowcraft.computer.input_observation import InputIsolationMonitor
 from flowcraft.diagnostics.archive_probe import ARCHIVES, probe_archive
+from flowcraft.diagnostics.charmap_probe import CASE as CHARMAP
 from flowcraft.diagnostics.linguist_probe import CASES as LINGUIST, probe_linguist
 from flowcraft.diagnostics.acceptance import assess
 from flowcraft.paths import PROJECT_ROOT
@@ -24,8 +25,10 @@ from flowcraft.computer.private_desktop import DesktopAPI,enable_physical_dpi,va
 
 BASE=PROJECT_ROOT/'.runtime/background-cu'
 MODULE='flowcraft.diagnostics.background_probe'
-FILE_CASES = {**dict.fromkeys(ARCHIVES, 'archive'), **dict.fromkeys(LINGUIST, 'linguist')}
-PICKERS = {'picker_open': 'open', 'picker_save': 'save'}
+APPLICATION_CASES = {
+    **dict.fromkeys(ARCHIVES, 'archive'), **dict.fromkeys(LINGUIST, 'linguist'), CHARMAP: 'charmap',
+}
+PICKERS = {'picker_open': 'open', 'picker_save': 'save', 'picker_controls': 'controls', 'picker_relayout': 'controls'}
 
 
 def _worker_seconds(case):
@@ -33,6 +36,10 @@ def _worker_seconds(case):
     # helper can remain in the owned Job for two minutes after GUI shutdown.
     if case in LINGUIST:
         return 210
+    # Multi-step archive scenarios need several independent full UIA readbacks.
+    # This is the outer diagnostic budget, never the freshness limit of a frame.
+    if case in ARCHIVES and not case.endswith('_read'):
+        return 120
     return 75 if case in PICKERS else 35
 
 
@@ -260,7 +267,7 @@ def _notepad(directory,request,check,result):
 def worker(directory):
     import psutil
     directory=owned_directory(directory);request=json.loads((directory/'request.json').read_text(encoding='utf-8'))
-    if request['case'] not in (*CASES, *FILE_CASES, *PICKERS) or request['case']=='browser':raise ValueError('Unknown native experiment case')
+    if request['case'] not in (*CASES, *APPLICATION_CASES, *PICKERS) or request['case']=='browser':raise ValueError('Unknown native experiment case')
     api=DesktopAPI();result={'case':request['case'],'capability_passed':False,'target_closed':False}
     deadline=time.monotonic()+_worker_seconds(request['case'])
     def check():
@@ -279,6 +286,9 @@ def worker(directory):
             probe_linguist(directory, request, check, result)
         elif request['case'] in ARCHIVES:
             probe_archive(directory, request, check, result)
+        elif request['case'] == CHARMAP:
+            from flowcraft.diagnostics.charmap_probe import probe_charmap
+            probe_charmap(directory, request, check, result)
         else:
             (_native if request['case'].startswith('native') else _notepad)(directory,request,check,result)
     except Exception as error:
@@ -294,6 +304,8 @@ def cleanup(directory):
     """Recovery helper: close only a recorded synthetic target on its private Desktop."""
     import psutil,win32gui
     directory=owned_directory(directory);request=json.loads((directory/'request.json').read_text(encoding='utf-8'))
+    if request['case'] == CHARMAP:
+        raise Conflict('Character Map cleanup is owned by its original private worker and Job')
     path=directory/'target.json'
     fixture = directory / 'fixture'
     if request['case'] in PICKERS:
@@ -323,7 +335,7 @@ def cleanup(directory):
                 or '--file-dialog' not in args or args[args.index('--file-dialog')+1] != PICKERS[request['case']]
                 or win32gui.GetClassName(identity['hwnd']) != 'FlowCraftBackgroundFixture-' + evidence['case_id']):
             raise Conflict('Cleanup file dialog fixture changed')
-        close_picker_fixture(WindowBinding(**identity), directory)
+        close_picker_fixture(WindowBinding(**identity), directory, mode=PICKERS[request['case']])
     else:
         win32gui.PostMessage(identity['hwnd'],0x10,0,0)
     deadline=time.monotonic()+3
@@ -333,7 +345,7 @@ def cleanup(directory):
 
 def browser_cancel(directory):
     from flowcraft.diagnostics.browser_fixture import BrowserComputerUse
-    cancelled=False;blocked=False;session=None
+    cancelled=False;blocked=False
     def check():
         if cancelled:raise RunCancelled('Synthetic browser cancellation before the next action')
     with BrowserComputerUse(directory/'browser',check=check,timeout_s=20) as session:
@@ -350,7 +362,7 @@ def browser_cancel(directory):
 def verdict(result):
     case = result['case']
     child = result.get('worker', {})
-    if case in FILE_CASES or case in PICKERS or case.startswith('browser'):
+    if case in APPLICATION_CASES or case in PICKERS or case.startswith('browser'):
         cleanup = child.get('cleanup_confirmed')
     else:
         cleanup = child.get('target_closed') is True
@@ -360,7 +372,7 @@ def verdict(result):
     return assess(result, effect=result.get(key), cleanup=cleanup)
 
 
-def controller(case):
+def controller(case, *, correlate_pointer_motion=False):
     import psutil
     directory=BASE/str(uuid.uuid4());directory.mkdir(parents=True)
     api=DesktopAPI();desktop_name='FlowCraft-'+uuid.uuid4().hex
@@ -368,7 +380,8 @@ def controller(case):
     durable_json(directory/'request.json',request)
     result={'case':case,'directory':str(directory),'model_calls':0,'input_api':'no_global_input',
             'input_desktop_changed':False,'target_escaped_to_host':False,'worker_timeout':False}
-    monitor=InputIsolationMonitor();desktop=process=None;host=api.input_name()
+    monitor=InputIsolationMonitor(correlate_pointer_motion=correlate_pointer_motion)
+    desktop=process=None;host=api.input_name()
     try:
         with monitor:
             if case=='browser_cancel':
@@ -390,8 +403,8 @@ def controller(case):
                     if case in PICKERS and (directory/'fixture-evidence.json').exists():
                         fixture = read_record(directory/'fixture-evidence.json')
                         owned.update((fixture.get('target_pid'), fixture.get('launcher_pid')))
-                    if case in FILE_CASES:
-                        identity = directory / FILE_CASES[case] / 'application-process.json'
+                    if case in APPLICATION_CASES:
+                        identity = directory / APPLICATION_CASES[case] / 'application-process.json'
                         if identity.exists():
                             owned.add(read_record(identity)['pid'])
                     for hwnd in api.windows(api.thread_handle()):
@@ -413,7 +426,7 @@ def controller(case):
                 (directory/'stop.flag').touch()
                 if not process.wait(4):process.terminate_python()
             process.close()
-        if case not in FILE_CASES and desktop and api.windows(desktop) and api.input_name()!=desktop_name:
+        if case not in APPLICATION_CASES and desktop and api.windows(desktop) and api.input_name()!=desktop_name:
             recovery=Process([sys.executable,'-X','utf8','-m',MODULE,'--cleanup',directory],desktop_name)
             try:
                 if not recovery.wait(7):recovery.terminate_python()
@@ -447,8 +460,9 @@ def controller(case):
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--case',choices=('all',*CASES,*FILE_CASES,*PICKERS),default='all',
-        help='Installed archive managers and Qt Linguist are opt-in and excluded from all.')
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--case',choices=('all',*CASES,*APPLICATION_CASES,*PICKERS),default='all',
+        help='The application probes are opt-in and excluded from all.')
+    parser.add_argument('--no-pointer-motion', action='store_true', help='Skip mouse device timing correlation; still check cursor, focus and foreground changes')
     parser.add_argument('--worker',type=Path,help=argparse.SUPPRESS)
     parser.add_argument('--cleanup',type=Path,help=argparse.SUPPRESS);args=parser.parse_args(argv)
     enable_physical_dpi()
@@ -466,7 +480,7 @@ def main(argv=None):
     from flowcraft.execution.control import executor_lock
     with executor_lock(PROJECT_ROOT/'.runtime/workflows'):
         for case in selected:
-            result=controller(case);results.append(result)
+            result=controller(case,correlate_pointer_motion=not args.no_pointer_motion);results.append(result)
             print(json.dumps({'case':case,'capability_passed':result['capability_passed'],**verdict(result),
                               'report':str(Path(result['directory'])/'report.json')}),flush=True)
             if not result['passed']:

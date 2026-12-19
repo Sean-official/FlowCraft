@@ -7,9 +7,10 @@ import re
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field, StrictBool, TypeAdapter, ValidationError
+from pydantic import Field, StrictBool, TypeAdapter, ValidationError, model_validator
 
 from flowcraft.artifacts.store import describe_file
+from flowcraft.computer.artifact_task import InterfaceCheck
 from flowcraft.computer.application_binding import (
     ApplicationBinding, ApplicationSelection, require_idle, resolve_application, verify_binding,
 )
@@ -40,20 +41,29 @@ class CheckEnvironment(FrozenModel):
     environment_id: str = Field(pattern=r'^app_[a-f0-9]{32}$')
 
 
-class DesktopEnvironmentRequest(FrozenModel):
+class _ResultChoice(FrozenModel):
+    output_format: Literal['txt', 'csv', 'xlsx', 'png', 'jpeg', 'json', 'pdf', 'docx', 'zip']
+    interface_check: InterfaceCheck | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode='after')
+    def check_receipt_format(self):
+        if self.interface_check and self.output_format != 'json':
+            raise ValueError('Interface checks return a JSON receipt')
+        return self
+
+
+class DesktopEnvironmentRequest(_ResultChoice):
     application: ApplicationSelection
     application_digest: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     sources: tuple[WorkspaceFileInput, ...] = Field(min_length=1, max_length=8)
-    output_format: Literal['txt', 'csv', 'xlsx', 'png', 'jpeg', 'json', 'pdf', 'docx', 'zip']
     allow_synthetic_frames: StrictBool
 
 
-class DesktopEnvironment(FrozenModel):
+class DesktopEnvironment(_ResultChoice):
     id: str = Field(pattern=r'^app_[a-f0-9]{32}$')
     binding: ApplicationBinding
     sources: tuple[WorkspaceFileInput, ...] = Field(min_length=1, max_length=8)
     source_suffix: str = Field(pattern=r'^\.[a-z0-9]{1,12}$')
-    output_format: Literal['txt', 'csv', 'xlsx', 'png', 'jpeg', 'json', 'pdf', 'docx', 'zip']
     model: str
     reasoning_effort: Literal['low', 'medium', 'high']
 
@@ -61,7 +71,8 @@ class DesktopEnvironment(FrozenModel):
         hashes = sorted({source.sha256 for source in self.sources})
         return visual_application_capability(
             id=self.id, binding=self.binding, reviewed_sources=self.sources, input_suffix=self.source_suffix,
-            output_suffix='.' + self.output_format, output_kind=_FORMATS[self.output_format], verify='format',
+            output_suffix='.' + self.output_format, output_kind=_FORMATS[self.output_format],
+            verify=self.interface_check or 'format',
             visual={'allow_synthetic_frames': True, 'synthetic_input_sha256': hashes, 'model': self.model,
                     'reasoning_effort': self.reasoning_effort},
         )
@@ -187,10 +198,12 @@ class ProjectDesktopEnvironments:
             raise Conflict('后台执行模型配置无效，请检查本机配置后重试') from None
         entry = DesktopEnvironment(id='app_' + uuid4().hex, binding=binding, sources=tuple(inputs),
                                    source_suffix=suffixes.pop(), output_format=request.output_format,
+                                   interface_check=request.interface_check,
                                    model=settings.model, reasoning_effort=settings.reasoning_effort)
         entry.capability()
         for previous in entries:
             if (previous.binding == entry.binding and previous.output_format == entry.output_format
+                    and previous.interface_check == entry.interface_check
                     and previous.model == entry.model and previous.reasoning_effort == entry.reasoning_effort
                     and previous.source_suffix == entry.source_suffix
                     and set(previous.sources) == set(entry.sources)):

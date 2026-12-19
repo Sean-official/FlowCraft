@@ -225,7 +225,7 @@
 .purpose-deliverable-button { min-width: 20px; padding-inline: 2px; }
 .purpose-port-button { display: block; max-width: 100%; min-width: 0; min-height: 24px; padding: 2px 4px; text-align: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .purpose-port-button:disabled { cursor: default; color: var(--purpose-card-muted); opacity: 1; }
-.purpose-port[data-purpose-preview-port] .purpose-port-button { border: 1px dashed var(--success, #117552); color: var(--success, #117552); }
+.purpose-port[data-purpose-preview-port] .purpose-port-button { border: 1px dashed var(--change-added); color: var(--change-added); }
 .purpose-port-in .purpose-port-button:enabled { color: var(--primary, #155eef); background: var(--primary-soft, #edf3fc); }
 .purpose-port.missing .purpose-port-button { color: var(--danger, #b42318); }
 .purpose-graph .react-flow__handle:is(.purpose-data-handle, .purpose-order-handle) {
@@ -339,13 +339,35 @@
 .purpose-graph .react-flow__edge.selected > .react-flow__edge-path { filter: drop-shadow(0 0 3px currentColor); }
 .purpose-graph-notice { position: absolute; right: 8px; bottom: 8px; z-index: 8; display: flex; gap: 5px; align-items: center; padding: 3px 6px; border: 1px solid var(--border, #e5e8ec); border-radius: 6px; background: var(--surface, #fff); font-size: 12px; }
 
-.purpose-card.preview-added { border-style: dashed; border-color: var(--success, #117552); }
-.purpose-card.preview-removed { border-style: dashed; border-color: var(--danger, #b42318); background: var(--danger-bg, #fef3f2); }
+.purpose-card.preview-added { --change-color: var(--change-added); }
+.purpose-card.preview-removed {
+  --change-color: var(--change-removed);
+  --operation-color: var(--change-removed);
+  --purpose-order: var(--change-removed);
+  --purpose-data: var(--change-removed);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--change-removed) 8%, var(--surface));
+  box-shadow: none;
+}
+.purpose-graph .purpose-card:is(.preview-added,.preview-removed) {
+  border: 2px dashed var(--change-color);
+}
+.purpose-graph .purpose-card.preview-added:not([data-execution-state]) .purpose-card-header {
+  background: color-mix(in srgb, var(--change-added) 9%, var(--surface));
+}
+.purpose-card.preview-removed .purpose-card-title { cursor: default; }
 .purpose-card.preview-removed .purpose-card-title strong { text-decoration: line-through; }
-.purpose-card.preview-changed { border-style: dashed; border-color: var(--primary, #155eef); }
-.purpose-preview-chip { padding: 1px 4px; border-radius: 3px; background: var(--primary-soft, #edf3fc); color: var(--primary, #155eef); }
-.purpose-preview-chip.removed { background: var(--danger-bg, #fef3f2); color: var(--danger, #b42318); }
-.purpose-preview-chip.added { background: var(--success-bg, #ecfdf3); color: var(--success, #117552); }
+.purpose-graph .react-flow__edge.preview-removed path { pointer-events: none; }
+.purpose-card.preview-changed { --change-color: var(--review, #7244ac); }
+.purpose-card.preview-changed:not([data-execution-state]):not(.has-problem) { border-color: var(--change-color); }
+.purpose-card.selected[data-change] { box-shadow: 0 0 0 5px color-mix(in srgb, var(--change-color) 14%, transparent); }
+.purpose-preview-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 5px; font-weight: 650;
+  background: color-mix(in srgb, var(--change-color) 11%, var(--surface)); color: var(--change-color);
+}
+.purpose-preview-chip.removed { color: var(--muted); }
+.purpose-graph[data-density=overview] .purpose-card-footer :is(.purpose-preview-chip,.paused-plan-mark) { font-size: 15px; }
+.purpose-graph[data-density=overview] .purpose-card:is(.preview-added,.preview-removed) { border-width: 3px; }
 .purpose-field-diff { display: grid; gap: 4px; margin: 0 0 5px; font-size: 12px; }
 .purpose-field-diff > div, .purpose-field-diff dd { display: flex; gap: 5px; flex-wrap: wrap; margin: 0; }
 .purpose-field-diff del, .purpose-field-diff ins { overflow-wrap: anywhere; }

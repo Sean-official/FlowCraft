@@ -18,6 +18,8 @@
 .run-review-content h3 { margin: 0; font-size: 14px; }
 .run-review-content p { margin: 6px 0; }
 .run-review-step { font-weight: 600; }
+.plan-repair-scope:not(:empty) { display: grid; gap: 3px; margin-block: 9px; padding: 8px 10px; border-radius: 7px; background: var(--surface); }
+.plan-repair-scope strong { margin-inline-start: 6px; }
 .run-review-content .run-plan-preview { padding: 6px 8px; border-inline-start: 2px solid var(--review); }
 .run-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .plan-data-choices { display: grid; min-width: 0; gap: 6px; border: 0; padding: 0; margin: 10px 0; }

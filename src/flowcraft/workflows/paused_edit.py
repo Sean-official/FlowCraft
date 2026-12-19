@@ -16,7 +16,8 @@ from flowcraft.records import json_digest
 from flowcraft.workflows import runner
 from flowcraft.workflows.canvas_layout import checked_layout
 from flowcraft.workflows.plan_diff import describe_changes
-from flowcraft.workflows.definition import REUSE_ARTIFACT, TOOLS, ValidatedWorkflow, validate_workflow
+from flowcraft.workflows.definition import ContentProcessInputs, OutputRef, ValidatedWorkflow, validate_workflow
+from flowcraft.workflows.replanning.scope import downstream, local_change_allowed
 from flowcraft.workflows.purpose.business_agents import agent_progress
 from flowcraft.workflows.purpose.definition import PurposeWorkflowSpec, compile_purpose
 from flowcraft.workflows.purpose.execution_plan import (
@@ -24,6 +25,8 @@ from flowcraft.workflows.purpose.execution_plan import (
     read_purpose_snapshot, restore_computer_tasks, run_deliverables,
 )
 from flowcraft.workflows.purpose.task_progress import freeze_requirements, task_progress
+from flowcraft.workflows.purpose.goal_contracts import freeze_goal_checks
+from flowcraft.workflows.purpose.goal_review import preview_checks
 from flowcraft.workflows.replanning import revisions
 
 
@@ -59,19 +62,30 @@ def project_edited_run(run_dir, job):
                purpose_workflow=edit['purpose'], editing_layout=edit['layout'])
 
 
-def _affected(old, new):
+def _execution_edges(validated):
+    """Project the actual revised graph, including inserted preparation and ordering edges."""
+    data = set()
+    for target, inputs in validated.inputs.items():
+        if isinstance(inputs, ContentProcessInputs):
+            refs = (material.source for material in inputs.materials.values())
+        else:
+            refs = (value for _, value in inputs)
+        data.update((source.node, target) for source in refs if isinstance(source, OutputRef))
+    return [{'source': edge.source, 'target': edge.target,
+             'kind': 'data' if (edge.source, edge.target) in data else 'order'}
+            for edge in validated.spec.edges]
+
+
+def _affected(old, new, changed_goals=()):
     """Compare compiled inputs and order edges, then invalidate downstream."""
     previous = {node.id: node for node in old.nodes}
     current = {node.id: node for node in new.nodes}
     changed = {key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key)}
+    changed.update(changed_goals)
     before = {(edge.source, edge.target) for edge in old.edges}
     after = {(edge.source, edge.target) for edge in new.edges}
     changed.update(target for _, target in before ^ after)
-    while True:
-        more = {target for source, target in after if source in changed} - changed
-        if not more:
-            return changed
-        changed.update(more)
+    return downstream(new, changed)
 
 
 def _check_capabilities(old, new, changed):
@@ -80,9 +94,7 @@ def _check_capabilities(old, new, changed):
     for node in (*old.nodes, *new.nodes):
         if node.id not in changed:
             continue
-        definition = TOOLS.get(node.tool)
-        if (definition is None or definition.effect not in {'read', 'write'}
-                or node.tool in {REUSE_ARTIFACT, 'file.move'}):
+        if not local_change_allowed(node):
             raise PausedEditConflict('修改会影响需要单独授权的操作或材料。请保留相关分支，或另开一次运行并重新授权。')
 
 
@@ -90,7 +102,8 @@ def _carry(candidate, routes, carry):
     if not set(carry) <= routes.keys():
         raise Conflict('An adopted route is missing')
     for step in carry:
-        candidate = revisions.apply_route(candidate, routes[step])
+        for route in routes[step]:
+            candidate = revisions.apply_route(candidate, route)
     return candidate
 
 
@@ -101,10 +114,11 @@ def replay_edit(previous, row, routes):
         raise Conflict('Paused edit identity changed')
     workflow = PurposeWorkflowSpec.model_validate(edit['workflow'])
     compiled = compile_purpose(workflow)
-    if workflow.digest != edit['purpose']['version'] or compiled.trace != edit['purpose']['trace']:
+    if (workflow.digest != edit['purpose']['version'] or compiled.trace != edit['purpose']['trace']
+            or freeze_goal_checks(workflow, compiled.trace) != edit['purpose'].get('goal_checks', {})):
         raise Conflict('Paused edit lineage changed')
     candidate = _carry(compiled.execution, routes, edit['carry'])
-    _check_capabilities(previous, candidate, _affected(previous, candidate))
+    _check_capabilities(previous, candidate, _affected(previous, candidate, edit.get('changed_goals', ())))
     return candidate, {step: routes[step] for step in edit['carry']}
 
 
@@ -163,13 +177,17 @@ def _plan(run_dir, manifest, base, history, control, expected_checkpoint, workfl
     previous_document = (last['edit']['workflow'] if last else
                          read_purpose_snapshot(run_dir, manifest, base).model_dump(mode='json'))
     previous_authoring = compile_purpose(previous_document).execution if last else base
-    modified = _affected(previous_authoring, compiled.execution)
+    prior_goals = active['purpose_workflow'].get('goal_checks', {})
+    next_goals = frozen.get('goal_checks', {})
+    changed_goals = sorted(key for key in prior_goals.keys() | next_goals.keys()
+                           if prior_goals.get(key) != next_goals.get(key))
+    modified = _affected(previous_authoring, compiled.execution, changed_goals)
     routes = revisions.active_routes(history)
     carry = [step for step in routes if step not in modified]
     candidate = _carry(compiled.execution, routes, carry)
     validated = validate_workflow(candidate, policy, artifact_tasks=new_tasks,
                                   allow_content=True, runtime_revision=True)
-    changed = _affected(current, candidate)
+    changed = _affected(current, candidate, changed_goals)
     # A breakpoint follows an operation, not a row number. Parameter edits keep it.
     # Reusing a step id for a different tool or a different card must not silently move it.
     stops = control.breakpoint_report()
@@ -213,7 +231,11 @@ def _plan(run_dir, manifest, base, history, control, expected_checkpoint, workfl
                 invalidated_breakpoints=invalidated_stops,
                 affected_steps=[step for step in validated.order if step in changed],
                 pending_steps=pending)
-    return edit, validated, previous_document
+    if changed_goals:
+        edit['changed_goals'] = changed_goals
+    retained = {key: state['outputs'][key] for key in kept}
+    issues, waiting = preview_checks(validated, frozen, retained, policy, control.check)
+    return edit, validated, previous_document, issues, waiting
 
 
 def _append_intent(control, manifest, history, row):
@@ -312,16 +334,21 @@ def _paused_edit(run_dir, *, expected_version, expected_checkpoint, workflow, la
                     raise PausedEditConflict('不能重复使用其他修改的确认记录。')
                 return saved['receipt']
         history = revisions.load_history(control, manifest)
-        edit, validated, previous = _plan(run_dir, manifest, base, history, control, expected_checkpoint, workflow,
-                                          layout, computer_capabilities)
+        edit, validated, previous, issues, waiting = _plan(
+            run_dir, manifest, base, history, control, expected_checkpoint, workflow, layout, computer_capabilities)
         digest = json_digest(edit)
         if request_id is None:
             return {'preview_digest': digest, 'purpose_trace': edit['purpose']['trace'],
                     'changes': describe_changes(previous, edit['workflow']),
+                    'execution_edges': _execution_edges(validated),
+                    'goal_reviews': issues, 'pending_goal_steps': waiting,
+                    'goals_changed': bool(edit.get('changed_goals')),
                     **{k: edit[k] for k in ('invalidated_steps', 'retained_steps', 'pending_steps',
                                              'affected_steps', 'invalidated_breakpoints')}}
         if digest != preview_digest:
             raise PausedEditConflict('计划与预览不一致，请重新检查影响范围。')
+        if issues:
+            raise PausedEditConflict('修改后仍有步骤不符合核对要求。请先调整处理规则或核实材料。')
         reason = (f"保留 {len(edit['retained_steps'])} 步的结果，"
                   f"原有 {len(edit['invalidated_steps'])} 步的结果不再沿用，"
                   f"接下来执行 {len(edit['pending_steps'])} 步。")

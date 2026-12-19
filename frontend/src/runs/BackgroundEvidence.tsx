@@ -1,7 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
-import {Image, Maximize2, ShieldCheck, X} from 'lucide-react';
+import {Maximize2, ShieldCheck, X} from 'lucide-react';
+import {ActionTrail, ActivityHeader, activityFor, phaseLabel, type Activity, type BackgroundSummary} from './BackgroundActivity';
 import {api, apiBlob, ApiError} from '../shared/api';
 import {resolveRunStep} from './runLabels';
+import {checkLabel, type InterfaceCheck} from '../desktop/interfaceCheck';
 import {activeBackgroundApproval, type LiveBackgroundApproval, type Run} from './types';
 import './background-evidence.css';
 import '../desktop/desktop-review.css';
@@ -30,7 +32,7 @@ function queueSummary({messages}: DispatchReceipt) {
   return [`窗口消息已入队 ${queued}/${messages.length}`, detail].filter(Boolean).join(' · ');
 }
 
-type ChildAction = {
+export type ChildAction = {
   id: string;
   action: string;
   state: string;
@@ -41,7 +43,14 @@ type ChildAction = {
   dispatch_receipt?: DispatchReceipt;
   failure_diagnostic?: FailureDiagnostic;
 };
-type Evidence = {
+export type Evidence = {
+  run_id: string;
+  application_name?: string;
+  activity?: Activity;
+  readback_only?: boolean;
+  observation_count?: number;
+  recovery_count?: number;
+  decision_source?: 'local' | 'controls' | 'combined' | 'screenshot';
   child_run_id: string | null;
   node_id: string;
   version: string;
@@ -53,6 +62,7 @@ type Evidence = {
   window_admission?: {state: keyof typeof WINDOW_ADMISSION; initial_surface?: 'owned_modal'};
   capture_status?: 'unavailable' | 'controls_incomplete';
   artifact_readback?: keyof typeof READBACK;
+  interface_check?: InterfaceCheck;
   video_observation?: {state: 'unverified'} | {state: 'verified'; frame_id: string; frame_sha256: string; at_ms: number};
   decision_stop?: keyof typeof DECISION_STOPS;
   failure_diagnostic?: FailureDiagnostic;
@@ -283,11 +293,15 @@ export function BackgroundApproval({run}: {run: Run}) {
   return approval ? <ApprovalReview key={`${run.run_id}:${approval.child_run_id}:${approval.action_digest}`} run={run} approval={approval}/> : null;
 }
 
-function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
+type SummarySink = (summary:BackgroundSummary)=>void;
+function NodeEvidence({run, nodeId, onActivity}: {run: Run; nodeId: string; onActivity:SummarySink}) {
   const endpoint = `runs/${encodeURIComponent(run.run_id)}/background-evidence/${encodeURIComponent(nodeId)}`;
   const live = LIVE.includes(run.status);
   const result = useEvidence(endpoint, live, run.status, run.live_approval?.action_digest);
-  const evidence = result?.evidence?.version === run.version ? result.evidence : null;
+  const snapshot = result?.evidence;
+  const approval = activeBackgroundApproval(run);
+  const evidence = snapshot && snapshot.run_id===run.run_id && snapshot.version===run.version
+    && snapshot.node_id===nodeId && (!approval || approval.child_run_id===snapshot.child_run_id) ? snapshot : null;
   const [choice, chooseFrame] = useState<string | null>(null);
   const video = evidence?.video_observation;
   const selectedFrame = choice && ((video?.state === 'verified' && video.frame_id === choice) ||
@@ -316,18 +330,26 @@ function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
   const resourceState = (confirmed?: boolean | null) => confirmed == null ? '待确认' : confirmed ? '已确认' : '未确认';
   const incompleteCleanup = cleanup?.confirmed === false || resources.some(([,released])=>released===false);
   const publication = evidence?.publication;
-  const terminalReadback = publication?.target === null;
+  const terminalReadback = evidence?.readback_only ?? !!evidence?.interface_check;
+  const phase = evidence && activityFor(evidence, approval?.node_id===nodeId);
+  const app = evidence?.application_name;
+  const readback = evidence?.readback_only;
+  const available = !!evidence;
+  useEffect(()=>{
+    if(!result)return;
+    onActivity({runId:run.run_id,version:run.version,nodeId,app,readback,
+      phase:available ? phaseLabel(phase||undefined) : undefined});
+  },[onActivity,run.run_id,run.version,nodeId,app,readback,phase,available,!!result]);
   const publicationState = publication && !terminalReadback && (publication.state !== 'NOT_PUBLISHED' || publication.artifact) ? publication.state : null;
 
+  const pinned = selectedFrame && evidence?.actions.find(item =>
+    item.before_frame_id===selectedFrame || item.after_frame_id===selectedFrame);
+  const frameLabel = pinned ? (pinned.before_frame_id===selectedFrame?'操作前截图':'操作后截图')
+    : selectedFrame?'核验截图':'最近截图';
   return <section className="desktop-preview child-evidence" data-testid="background-evidence" aria-label={heading}>
-    <div className="desktop-preview-heading">
-      <div><Image size={15}/><strong>{heading}</strong><span>{resolveRunStep(run,nodeId)?.label||'后台应用操作'}</span></div>
-      <div>
-        {evidence && <span className="child-evidence-state" data-state={evidence.state} role="status">
-          {video && evidence.state === 'SUCCEEDED' ? '窗口操作已结束' : statusLabel(evidence.state)}
-        </span>}
-      </div>
-    </div>
+    {evidence && <ActivityHeader evidence={evidence} approving={approval?.node_id===nodeId}
+      heading={resolveRunStep(run,nodeId)?.label||heading}
+      fallback={evidence.state==='SUCCEEDED'?'窗口操作已结束':statusLabel(evidence.state)}/>}
     {frameId && <>
       {imageUrl ? <>
         <button className="desktop-preview-image" aria-haspopup="dialog" aria-label={`放大${caption}`} onClick={() => dialog.current?.showModal()}>
@@ -339,8 +361,9 @@ function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
           <img src={imageUrl} alt={caption}/>
         </dialog>
       </> : <div className="desktop-preview-placeholder" role="status">{image?.mismatch ? '截图与核验记录不一致，请勿用这张图确认结果。' : image ? '截图暂不可用。可查看下方的执行结果和操作记录。' : '正在加载后台截图…'}</div>}
-      <div className="desktop-preview-caption"><span>{historical ? '选中的历史截图' : '最近截图'}</span>
-        {historical && evidence?.latest_frame_id && <button className="preview-expand" onClick={() => chooseFrame(null)}>查看最近截图</button>}
+      <div className="desktop-preview-caption"><span>{frameLabel}{historical?' · 历史画面':''}</span>
+        {selectedFrame && evidence?.latest_frame_id && <button type="button" className="preview-expand"
+          onClick={() => chooseFrame(null)}>返回最新画面</button>}
       </div>
     </>}
     {evidence ? <>
@@ -356,7 +379,9 @@ function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
         </span>}
         {publicationState && <span data-state={publicationState}>结果文件 · {statusLabel(publicationState)}</span>}
         {publicationState && publication?.target && <span>目标位置 {publication.target}</span>}
-        {terminalReadback && publication?.artifact && <span data-state="VERIFIED">已核对任务结束时的结果</span>}
+        {evidence.interface_check ? <span data-state={phase==='complete'?'VERIFIED':undefined}>
+          {phase==='complete'?'':'核验条件 · '}{checkLabel(evidence.interface_check)}
+        </span> : terminalReadback && phase==='complete' && <span data-state="VERIFIED">已核对任务结束时的结果</span>}
         {evidence.ledger_state === 'UNKNOWN' && <span data-state="UNKNOWN">有操作的效果尚未确认。请核对截图及结果文件，确认前不要重复操作。</span>}
         {evidence.capture_status === 'unavailable' && <span data-state="UNCONFIRMED">无法读取已确认的任务窗口画面。</span>}
         {evidence.capture_status === 'controls_incomplete' && <span data-state="UNCONFIRMED">已取得截图，系统只读到了部分窗口内容。</span>}
@@ -365,6 +390,7 @@ function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
           <span data-state="UNCONFIRMED">{READBACK[evidence.artifact_readback]}</span>}
         {incompleteCleanup && <span data-state="UNCONFIRMED">尚未确认后台应用已完全关闭。请查看技术详情中的关闭记录。</span>}
       </div>
+      <ActionTrail items={evidence.actions} selected={selectedFrame} label={actionLabel} choose={chooseFrame}/>
       <details className="child-evidence-details">
         <summary>技术详情</summary>
         <dl className="child-evidence-summary">
@@ -384,16 +410,11 @@ function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
           {!terminalReadback && <div><dt>产物发布</dt><dd>{statusLabel(evidence.publication.state)} · <code>{evidence.publication.target}</code>{evidence.publication.backend && <> · <code>{evidence.publication.backend}</code></>}</dd></div>}
           {evidence.publication.artifact && <div><dt>{terminalReadback ? '终态核验记录' : '产物核验'}</dt><dd>已核验 · {evidence.publication.artifact.size} B · <code>{evidence.publication.artifact.sha256}</code></dd></div>}
         </dl>
-      </details>
-      {!!evidence.actions.length && <details className="child-evidence-details"><summary>查看操作记录（{evidence.actions.length} 项）</summary>
+      {!!evidence.actions.length &&
         <ol className="child-evidence-actions" aria-label="后台操作记录">
           {evidence.actions.map(action => <li key={action.id}>
             <strong>{actionLabel(action.action)}</strong><span>{statusLabel(action.state)}</span>
             {action.verification === 'list_navigation_verified' && <span>已确认打开目标</span>}
-            <div>
-              <button className="preview-expand" aria-pressed={frameId === action.before_frame_id} onClick={() => chooseFrame(action.before_frame_id)}>操作前截图</button>
-              {action.after_frame_id && <button className="preview-expand" aria-pressed={frameId === action.after_frame_id} onClick={() => chooseFrame(action.after_frame_id)}>操作后截图</button>}
-            </div>
             <details><summary>操作技术详情</summary><dl className="child-evidence-summary">
               <div><dt>操作编号</dt><dd><code>{action.id}</code></dd></div>
               {action.backend && <div><dt>执行方式</dt><dd><code>{action.backend}</code></dd></div>}
@@ -402,17 +423,34 @@ function NodeEvidence({run, nodeId}: {run: Run; nodeId: string}) {
               {action.verification && <div><dt>核验记录</dt><dd><code>{action.verification}</code></dd></div>}
             </dl></details>
           </li>)}
-        </ol>
-      </details>}
-    </> : <p className="desktop-preview-caption" role="status">{result?.unavailable ? '暂时无法读取后台记录。请先查看当前运行状态。' :
+        </ol>}
+      </details>
+    </> : <p className="desktop-preview-caption" role="status">{result?.unavailable || snapshot ? '暂时无法核对后台记录。请先查看当前运行状态。' :
       !result ? '正在读取后台记录…' : live ? '后台应用开始操作后，记录会显示在这里。' : '这一步没有可查看的后台操作记录。'}</p>}
   </section>;
 }
 
-export default function BackgroundEvidence({run, nodeId}: {run: Run; nodeId?: string}) {
+export default function BackgroundEvidence({run,nodeId,onActivity}: {run:Run;nodeId?:string;onActivity:SummarySink}) {
   const nodes = run.workflow?.nodes.filter(node => node.tool === 'app.background_artifact') || [];
   const approval = activeBackgroundApproval(run);
-  const node = nodes.find(item => item.id === approval?.node_id) || nodes.find(item => item.id === nodeId)
-    || nodes.find(item => !['PENDING', 'BLOCKED', 'QUEUED'].includes(run.nodes[item.id])) || nodes[0];
-  return node ? <NodeEvidence key={`${run.run_id}:${node.id}`} run={run} nodeId={node.id}/> : null;
+  const [pinned,setPinned]=useState('');
+  const relevant=nodes.filter(item=>item.id===approval?.node_id ||
+    (run.nodes[item.id] && !['PENDING','BLOCKED','QUEUED','SKIPPED'].includes(run.nodes[item.id])));
+  const active=relevant.find(item=>item.id===approval?.node_id)
+    || relevant.find(item=>run.nodes[item.id]==='RUNNING')
+    || relevant.find(item=>item.id===run.failure?.node_id)
+    || relevant.find(item=>item.id===nodeId) || relevant.at(-1);
+  const node=(!approval && relevant.find(item=>item.id===pinned))||active;
+  if(!node)return null;
+  return <div className="cu-inspector">
+    {relevant.length>1&&!approval&&<label className="cu-step-picker">
+      后台步骤<select value={pinned===node.id?pinned:''} onChange={event=>setPinned(event.target.value)}>
+        <option value="">{LIVE.includes(run.status)?'跟随当前步骤':'自动定位'} · {resolveRunStep(run,active?.id)?.label||'后台操作'}</option>
+        {relevant.map(item=><option key={item.id} value={item.id}>
+          {resolveRunStep(run,item.id)?.label||'后台操作'} · {statusLabel(run.nodes[item.id])}
+        </option>)}
+      </select>
+    </label>}
+    <NodeEvidence key={`${run.run_id}:${run.version}:${node.id}`} run={run} nodeId={node.id} onActivity={onActivity}/>
+  </div>;
 }

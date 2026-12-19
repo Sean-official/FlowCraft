@@ -8,8 +8,8 @@ from pydantic import ValidationError
 import pytest
 
 from flowcraft.computer import agent
-from flowcraft.computer.native_driver import GenericNativeBackend, NativeContext
-from flowcraft.computer.protocol import action_schema
+from flowcraft.computer.native_driver import GenericNativeBackend, NativeContext, _UIAProvider
+from flowcraft.computer.protocol import ComputerAction, action_schema
 from flowcraft.computer.session import ComputerSession
 from flowcraft.computer.task import BackgroundTask, resume_background_task, run_background_task
 from flowcraft.computer.window_messages import EditState, NativeWindow, WindowBinding
@@ -130,6 +130,226 @@ def private_session(tmp_path):
 def _ledger(session):
     with session.db() as db:
         return [json.loads(row['record']) for row in db.execute('SELECT record FROM actions ORDER BY rowid')]
+
+
+class SessionReader(_UIAProvider):
+    """Model a new set of UIA element references on each read."""
+
+    def __init__(self, context):
+        self.client = object()
+        self.context = context
+        self._begin_read()
+
+    def snapshot(self, element=None):
+        rows = self.context.native.snapshot()
+        return [dict(row, element=row['info']['runtime_id'], value_pattern=object()) for row in rows
+                if element is None or row['info']['runtime_id'] == element]
+
+
+def test_window_session_keeps_client_but_retires_frame_interfaces(private_session):
+    window, session = private_session
+    backend = session.backend
+    backend.uia_factory = SessionReader
+    first = session.observe().capture
+    reader = first.private['provider']
+    reader.readback['retries'] = 1
+    reader.sensitive_observed = True
+    count = len(backend._uia_rows)
+    window.selected.add(11)
+    next_frame = session.observe().capture
+    assert next_frame.private['provider'] is reader
+    assert reader.context is next_frame.private['context'] and not reader.sensitive_observed
+    assert next_frame.private['uia_readback'] == dict(status='complete', retries=0, missing=0, client_reused=True)
+    assert all('element' not in row and 'value_pattern' not in row for row in first.private['entries'].values())
+    assert len(backend._uia_rows) == count
+    assert any(c.label == 'First' and c.selected for c in next_frame.controls)
+    assert not any(c.selected for c in first.controls)
+    reader._missing('properties')
+    new = session.observe().capture.private['provider']
+    assert new is not reader and reader.client is None
+    window.scope = 'popup'
+    popup = session.observe().capture.private['provider']
+    assert new.client is None and popup is not new
+    session.close()
+    assert popup.client is None and not backend._uia_rows
+
+
+def test_partial_wait_refresh_is_a_hint_and_does_not_retain_elements(private_session):
+    window, session = private_session
+    backend = session.backend
+    backend.uia_factory = SessionReader
+    capture = session.observe().capture
+    control, = [c for c in capture.controls if c.label == 'First']
+    count = len(backend._uia_rows)
+    assert backend.unchanged_wait_target(capture, control)
+    window.selected.add(11)
+    assert not backend.unchanged_wait_target(capture, control)
+    window.selected.clear()
+    assert len(backend._uia_rows) == count
+    for flag in ('sensitive_observed', 'private_shell_namespace', 'controls_truncated'):
+        capture.private[flag] = True
+        assert not backend.unchanged_wait_target(capture, control)
+        capture.private.pop(flag)
+    session.observe()
+    assert not backend.unchanged_wait_target(capture, control)
+
+
+@pytest.mark.parametrize('change', ['changed', 'duplicate', 'timeout'])
+def test_wait_ends_on_a_complete_frame_after_partial_reads(private_session, monkeypatch, change):
+    from flowcraft.computer import session as session_module
+
+    window, session = private_session
+    clock = SimpleNamespace(now=10.)
+    clock.monotonic = lambda: clock.now
+    clock.sleep = lambda delay: setattr(clock, 'now', clock.now + delay)
+    monkeypatch.setattr(session_module, 'time', clock)
+    session.backend.uia_factory = SessionReader
+    before = session.observe()
+    poll = session.backend.unchanged_wait_target
+    samples = []
+
+    def probe(capture, target):
+        samples.append(target.id)
+        if len(samples) == 2 and change != 'timeout':
+            window.selected.add(11)
+            if change == 'duplicate':
+                window.pages[0].append((14, 'First'))
+        return poll(capture, target)
+
+    monkeypatch.setattr(session.backend, 'unchanged_wait_target', probe)
+    receipt = session.act(ComputerAction(action='wait_for', frame_id=before.frame_id,
+                                         text='First', condition='selected'))
+    assert receipt['unchanged_polls'] >= 1 and len(samples) >= 2
+    assert receipt['after_frame_id'] == session.current.frame_id != before.frame_id
+    assert receipt['verification'] == {'changed': 'condition_met', 'duplicate': 'condition_ambiguous',
+                                       'timeout': 'condition_timeout'}[change]
+    assert not window.inputs and not _ledger(session)
+
+
+def test_wait_reserves_time_for_slow_confirmation(private_session, monkeypatch):
+    from flowcraft.computer import session as session_module
+
+    _, session = private_session
+    current = session.observe()
+    session._last_observation_seconds = 3.9
+    start = current.captured_monotonic
+    clock = SimpleNamespace(now=start)
+    clock.monotonic = lambda: clock.now
+    clock.sleep = lambda delay: setattr(clock, 'now', clock.now + delay)
+    monkeypatch.setattr(session_module, 'time', clock)
+    monkeypatch.setattr(session.backend, 'unchanged_wait_target', lambda *_: pytest.fail('no time for a poll'))
+    assert session._poll_wait_target(current, current.capture.controls[0], start + 4) == 0
+
+
+def test_selection_uses_preflight_and_verified_readback_only(private_session):
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+    before = session.observe()
+    result = run_background_task(session, task(select_item(), target=ITEM, selected=True),
+                                 initial_frame_id=before.frame_id)
+    assert result['state'] == 'SUCCEEDED'
+    record, = _ledger(session)
+    assert record['before_frame_id'] == before.frame_id
+    assert result['checks'][0]['frame_id'] == record['after_frame_id'] != before.frame_id
+    assert len(list((session.directory / 'frames').glob('*.json'))) == 2
+    assert window.inputs == [('select_item', 13)]
+
+
+def test_raw_layout_nodes_are_not_targets_but_duplicates_remain_visible_to_policy(private_session):
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+    original = window.snapshot
+
+    def snapshot():
+        rows = original()
+        source = rows[-1]['info']
+        rows.append({'info': {**source, 'runtime_id': (99,)}, 'raw_only': True})
+        return rows
+
+    window.snapshot = snapshot
+    before = session.observe()
+    assert sum(c.role == 'listitem' and c.label == 'Target' for c in before.capture.controls) == 2
+    result = run_background_task(session, task(select_item(), target=ITEM, selected=True),
+                                 initial_frame_id=before.frame_id)
+    assert result['failures'][0]['reason'] == 'target_ambiguous'
+    assert not window.inputs and not _ledger(session)
+
+
+@pytest.mark.parametrize('reason', ['expired', 'superseded', 'incomplete', 'unrelated'])
+def test_selection_does_not_trust_an_unusable_preflight(private_session, reason):
+    from dataclasses import replace
+
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+    window.scope_complete = reason != 'incomplete'
+    initial = session.observe()
+    window.scope_complete = True
+    if reason == 'expired':
+        old = replace(initial, captured_monotonic=initial.captured_monotonic - 60)
+        session.current = session.observations[initial.frame_id] = old
+    elif reason == 'superseded':
+        session.observe()
+    result = run_background_task(session, task(select_item(), target=ITEM, selected=True),
+                                 initial_frame_id='other' if reason == 'unrelated' else initial.frame_id)
+    assert result['state'] == 'SUCCEEDED'
+    assert result['history'][0]['before_frame_id'] != initial.frame_id
+    assert len(window.inputs) == 1
+
+
+@pytest.mark.parametrize('change', ['tampered', 'changed_window', 'replaced_target'])
+def test_preflight_never_skips_integrity_or_live_target_checks(private_session, change):
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+    initial = session.observe()
+    if change == 'tampered':
+        initial.image.write_bytes(b'changed')
+    elif change == 'changed_window':
+        window.scope = 'popup'
+    else:
+        window.pages[0] = [(14, 'Target')]
+    result = run_background_task(session, task(select_item(), target=ITEM, selected=True),
+                                 initial_frame_id=initial.frame_id)
+    assert result['state'] == 'CONFLICT', result
+    assert not window.inputs and not _ledger(session)
+
+
+def test_other_final_conditions_still_observe_a_fresh_frame(private_session):
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+    result = run_background_task(session, task(select_item(), target=EDIT, value=window.text))
+    assert result['state'] == 'SUCCEEDED'
+    assert result['checks'][0]['frame_id'] != result['history'][0]['after_frame_id']
+    assert len(window.inputs) == 1
+
+
+def test_selection_terminal_check_rejects_new_window_after_dispatch(private_session):
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+
+    def switch(kind, _record):
+        if kind == 'action_verified':
+            window.scope = 'popup'
+
+    session.callback = switch
+    result = run_background_task(session, task(select_item(), target=ITEM, selected=True))
+    assert result['state'] == 'CONFLICT' and result['verified_actions'] == 1
+    assert window.inputs == [('select_item', 13)]
+
+
+def test_selection_approval_resume_cannot_reuse_preapproval_frame(private_session):
+    window, session = private_session
+    window.pages[0] = [(13, 'Target')]
+    session.policy = lambda *_: 'approve'
+    initial = session.observe()
+    plan = task(select_item(), target=ITEM, selected=True)
+    pending = run_background_task(session, plan, initial_frame_id=initial.frame_id)
+    assert pending['state'] == 'NEEDS_APPROVAL' and not window.inputs
+    assert session.reusable_observation(initial.frame_id) is None
+    session.approve(pending['approval_digest'], True)
+    result = resume_background_task(session, plan, action_digest=pending['approval_digest'])
+    assert result['state'] == 'SUCCEEDED'
+    assert _ledger(session)[0]['before_frame_id'] != initial.frame_id
+    assert window.inputs == [('select_item', 13)]
 
 
 def test_locate_and_select_only_the_requested_list_item(private_session):

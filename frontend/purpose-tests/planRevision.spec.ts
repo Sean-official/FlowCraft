@@ -144,7 +144,13 @@ test('a failed card can request a revised draft without retrying or sending inpu
   expect(body.instruction).toContain('已完成 read');
   expect(body.instruction).not.toMatch(/absent.txt|source.txt|初始资料/);
   await expect(page.getByTestId('task-candidate_read')).toBeVisible();
+  await expect(page.getByTestId('task-candidate_read')).toHaveAttribute('data-change','added');
+  await expect(page.getByTestId('task-missing')).toHaveAttribute('data-change','removed');
+  await expect(page.getByTestId('task-missing')).toHaveCSS('border-style','dashed');
+  await expect(page.getByTestId('task-missing').locator('button:enabled')).toHaveCount(0);
   await page.getByRole('button',{name:'放弃建议',exact:true}).click();
+  await expect(page.getByTestId('task-candidate_read')).toHaveCount(0);
+  await expect(page.locator('.purpose-graph [data-change]')).toHaveCount(0);
   expect(await readFile(path,'utf8')).toBe(original);
   expect(starts).toBe(1);
 
@@ -266,10 +272,13 @@ test('selects a table at the checkpoint and retains the revision in the same run
   await expect(legend.getByRole('progressbar',{name:'步骤进度'})).toHaveAttribute('value','4');
   await expect(page.locator('.studio-run-strip .studio-progress')).toHaveCount(0);
   await expect(extraction).toContainText('提取信息');
+  await expect(extraction).toHaveAttribute('data-change','added');
+  await expect(extraction).toHaveCSS('border-style','dashed');
   await expect(extraction).toHaveAttribute('data-execution-state','SUCCEEDED');
   await expect(canvas.getByTestId('task-verify')).toHaveAttribute('data-execution-state','SUCCEEDED');
-  await expect(page.locator('[aria-label^="数据 查找原始台账 · 匹配文件 到 提取信息"] .react-flow__edge-path')).toHaveAttribute('d',/^M/);
-  await expect(page.locator('[aria-label^="数据 提取信息 · 提取结果 到 导出交接台账"] .react-flow__edge-path')).toHaveAttribute('d',/^M/);
+  await expect(page.locator('[aria-label^="新增 数据 查找原始台账 · 匹配文件 到 提取信息"] .react-flow__edge-path')).toHaveAttribute('d',/^M/);
+  await expect(page.locator('[aria-label^="新增 数据 提取信息 · 提取结果 到 导出交接台账"] .react-flow__edge-path')).toHaveAttribute('d',/^M/);
+  await expect(canvas.locator('.purpose-data-edge.preview-removed')).toHaveCount(1);
   await expect(extraction).toBeInViewport({ratio:.9});
   expect(finished.events.filter((event:{kind:string;node?:string})=>event.kind==='node_started'&&event.node==='find')).toHaveLength(1);
   expect(await readFile(join(workspace,filename),'utf8')).toBe(authored);
@@ -282,6 +291,7 @@ test('selects a table at the checkpoint and retains the revision in the same run
   await expect(extraction).toHaveAttribute('data-execution-state','SUCCEEDED');
   await legend.getByRole('button',{name:'修订 1 · 查看原计划'}).click();
   await expect(extraction).toHaveCount(0);
+  await expect(canvas.locator('.preview-removed, [data-change]')).toHaveCount(0);
   await expect(page.locator('[aria-label^="数据 查找原始台账 · 匹配文件 到 导出交接台账"] .react-flow__edge-path')).toHaveAttribute('d',/^M/);
   await legend.getByRole('button',{name:'查看执行计划'}).click();
   await expect(extraction).toHaveAttribute('data-execution-state','SUCCEEDED');
@@ -341,6 +351,8 @@ test('places the verified extraction inside the purpose card that owns its input
   await expect(page.locator('.studio-run-strip .studio-progress').first()).toContainText('2/2 步');
   await expect(page.getByTestId('task-inventory')).toContainText('2/2 步');
   await expect(task).toHaveAttribute('data-purpose-parent','inventory');
+  await expect(task).toHaveAttribute('data-change','added');
+  await expect(task).toHaveCSS('border-style','dashed');
   await expect(task).toHaveAttribute('data-execution-state','SUCCEEDED');
   await expect(page.getByTestId('task-publish')).toHaveAttribute('data-execution-state','SUCCEEDED');
   expect(await readFile(join(workspace,target),'utf8')).toContain('stock-A');

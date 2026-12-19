@@ -74,7 +74,7 @@ export function OperationModePicker(props:OperationEditorProps & {compact?:boole
     const mismatch=(source && !source.path.toLowerCase().endsWith('.json')) || props.graph.bindings.some(binding=>
       binding.target.node===node.id && !!getBindingError(candidate,binding));
     return <label className="parameter">提取方式
-      <select value={node.tool} disabled={readOnly || configured || mismatch} onChange={()=>{
+      <select value={node.tool} disabled={readOnly || configured || mismatch || !!node.goal_checks?.length} onChange={()=>{
         const inputs = {...node.inputs};
         if (table) {delete inputs.rules; delete inputs.record_mapping;}
         else {delete inputs.selection; inputs.rules = '{}';}
@@ -84,7 +84,7 @@ export function OperationModePicker(props:OperationEditorProps & {compact?:boole
         <option value="json.select">按 JSON 路径</option>
       </select>
       {!readOnly && (mismatch ? <small>{table?'切换到按 JSON 路径提取时，需要兼容的 JSON 来源。':'切换到按表格字段提取时，需要兼容的表格来源。'}</small>
-        : configured && <small>切换前请清空当前提取规则，或另加一个提取节点。</small>)}
+        : configured && !node.goal_checks?.length && <small>切换前请清空当前提取规则，或另加一个提取节点。</small>)}
     </label>;
   }
   if (!isExportTool(node.tool)) return null;

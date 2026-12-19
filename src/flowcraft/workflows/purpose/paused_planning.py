@@ -170,10 +170,10 @@ def offline_change(workflow, node, instruction):
     elif tool == "data.chart":
         if match := re.fullmatch(r"(?:把)?(?:图表)?标题改为\s*(.+)", text):
             key, value = "title", match[1].strip()
-        elif text in {"改为饼图", "改为柱状图"}:
+        elif text in {"改为饼图", "改为柱状图", "改为条形图"}:
             key, value = "chart_type", "pie" if text == "改为饼图" else "bar"
         else:
-            raise SuggestionUnavailable("本地模式支持修改标题或切换柱状图、饼图。请按示例输入单项修改。")
+            raise SuggestionUnavailable("本地模式支持修改标题或切换条形图、饼图。请按示例输入单项修改。")
     else:
         raise SuggestionUnavailable("本地文字修改只支持表格处理和绘图节点。")
     fields = _editable_fields(workflow, node)

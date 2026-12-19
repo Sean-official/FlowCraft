@@ -1,6 +1,7 @@
 import {ReactFlow,Background,Controls} from '@xyflow/react';
 import type {NodeChange,ReactFlowInstance,Viewport,XYPosition} from '@xyflow/react';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import type {BackgroundSummary} from '../runs/BackgroundActivity';
 import {AlertTriangle,ArrowDown,Check,ChevronRight,Download,FileText,FolderOpen,History,House,LoaderCircle,Maximize,Minimize,Monitor,MoreHorizontal,PackageCheck,PanelLeft,PanelRightClose,PanelRightOpen,Pause,Play,Plus,Redo2,RotateCcw,ScanLine,ShieldCheck,Sparkles,Target,Trash2,Undo2,Upload,Workflow,X} from 'lucide-react';
 import {PURPOSE_SUGGESTION_STALE,useWorkflowEditor} from '../workflows/editor/useWorkflowEditor';
 import type {PurposeSuggestion} from '../workflows/editor/useWorkflowEditor';
@@ -27,6 +28,7 @@ import {approvalKind,resolveRunStep,runStatusAction} from '../runs/runLabels';
 import ReplanStep from '../runs/plan/ReplanStep';
 import PlanRevisionHistory from '../runs/plan/PlanRevisionHistory';
 import PausedPlanImpact from '../runs/plan/PausedPlanImpact';
+import {GoalPreviewNotice,GoalReviewPanel} from '../runs/plan/GoalReviewPanel';
 import PausedPlanSuggestion from '../runs/plan/PausedPlanSuggestion';
 import {pausedPlanScope} from '../runs/plan/pausedPlanScope';
 import PurposeCanvas from '../workflows/purpose/canvas/PurposeCanvas';
@@ -120,6 +122,7 @@ export default function Workbench(){
   const setSelected=pausedDraft?setPausedSelection:setFileSelection;
   const name=pausedDraft?.workflow.name??fileWorkflowName;
   const purposeGraph=pausedDraft?.workflow??filePurpose;
+  const pausedBaseline=pausedDraft?run?.purpose_document:undefined;
   const purposeLayout=pausedDraft?.layout??fileLayout;
   const changePurpose=pausedDraft?pausedPlan.change:changeFilePurpose;
   const movePurposeNodes=pausedDraft?pausedPlan.movePositions:moveFileNodes;
@@ -230,15 +233,31 @@ export default function Workbench(){
   const shownPurpose=showingRevision?revisedPlan.workflow:originalPurpose;
   const progress=displayPurposeProgress(showingOriginal?null:canvasRun);
   const purposeStatus=showingRevision&&progress?revisedPlanProgress(progress,revisedPlan):progress;
-  const runFacts=useMemo(()=>canvasRunFacts(showingOriginal?null:canvasRun,boot?.workspace,showingRevision?revisedPlan?.added:undefined),
-    [canvasRun,showingOriginal,boot?.workspace,showingRevision,revisedPlan]);
+  const [backgroundSteps,setBackgroundSteps]=useState(new Map<string,BackgroundSummary>());
+  const updateBackground=useCallback((next:BackgroundSummary)=>{
+    setBackgroundSteps(previous=>{
+      const last=previous.values().next().value;
+      const same=last?.runId===next.runId&&last.version===next.version;
+      return new Map(same?previous:undefined).set(next.nodeId,next);
+    });
+  },[]);
+  const runFacts=useMemo(()=>canvasRunFacts(showingOriginal?null:canvasRun,boot?.workspace,
+    showingRevision?revisedPlan?.added:undefined,backgroundSteps),
+    [canvasRun,showingOriginal,boot?.workspace,showingRevision,revisedPlan,backgroundSteps]);
   const basePurposeLayout=purposeHistory?run?.editing_layout||{positions:{},viewport:null}:purposeLayout;
+  const comparison=pausedImpact&&pausedBaseline?{graph:pausedBaseline,layout:run?.editing_layout}
+    :showingRevision&&frozenPurpose?{graph:frozenPurpose,layout:basePurposeLayout}:undefined;
   const shownPurposeLayout=showingRevision?revisedPlanLayout(basePurposeLayout,revisedPlan)
     :viewingExecution&&!viewingHistory?{...basePurposeLayout,viewport:null}:basePurposeLayout;
-  const stoppedStep=planDecision?.node_id??(canvasRun?.status==='PAUSED'?canvasRun.paused_before:null);
+  const stoppedStep=planDecision?.node_id??(canvasRun?.status==='PAUSED'?canvasRun.goal_review?.step??canvasRun.paused_before:null);
   const pausedOrigin=stoppedStep&&!showingOriginal?trace?.steps[stoppedStep]:undefined;
   const pausedNode=pausedOrigin?.node,pausedStep=pausedOrigin?.step;
-  const pausedFocus=useMemo(()=>pausedNode&&pausedStep?{nodeId:pausedNode,stepId:pausedStep}:null,[pausedNode,pausedStep]);
+  const goalStep=canvasRun?.goal_review?.step;
+  const pausedFocus=useMemo(()=>pausedNode&&(pausedStep||goalStep)
+    ?{nodeId:pausedNode,stepId:pausedStep,center:!!goalStep}:null,[pausedNode,pausedStep,goalStep]);
+  const repairOrigin=pausedImpact?.goalFix&&run?.goal_review?run.purpose_trace?.steps[run.goal_review.step]:undefined;
+  const repairFocus=useMemo(()=>repairOrigin
+    ?{nodeId:repairOrigin.node,stepId:repairOrigin.step,center:true}:null,[repairOrigin?.node,repairOrigin?.step]);
   const purposeCanvasKey=pausedDraft?`paused-edit-${pausedDraft.runId}`:viewingExecution?`execution-${canvasRun.run_id}${showingRevision?'-revised':''}`
     :purposeHistory?`purpose-run-${canvasRun?.run_id}`:fitKey;
   const currentPurposeNode=purposeGraph?.nodes.find(node=>node.id===selected);
@@ -757,7 +776,7 @@ export default function Workbench(){
         if(request.signal.aborted)return;
         let chosen:string|undefined;
         const changed=changePurpose(graph=>{
-          const {workflow,selected}=applyFileBinding(graph,destination,file);
+          const {workflow,selected}=applyFileBinding(graph,destination,file,pausedBaseline);
           chosen=selected;
           return workflow;
         });
@@ -785,11 +804,14 @@ export default function Workbench(){
     if(window.matchMedia(narrowWindow).matches)setSidebarOpen(false);
   };
   const selectRun=(id:string)=>{if(id&&!pausedDraft){showDetails('run');void loadRun(id);}};
-  const startPausedEdit=()=>{
+  const startPausedEdit=(useGoalFix=false)=>{
     if(!pausedPlan.start())return;
+    const origin=run?.goal_review&&run.purpose_trace?.steps[run.goal_review.step];
     closePurposePlanner();closeAuthoring(false);reportError('');
-    inspectCurrentRun();setOriginalPlanRun(null);setPausedSelection(null);
-    setValidationFocus(null);setStepSelection(null);setReviewSelection(null);setDeliverableSource(null);
+    inspectCurrentRun();setOriginalPlanRun(null);setPausedSelection(origin?.node??null);
+    setValidationFocus(null);setReviewSelection(null);setDeliverableSource(null);
+    setStepSelection(origin?.step?{canvas:canvasVersion,nodeId:origin.node,stepId:origin.step,reveal:true}:null);
+    if(useGoalFix)pausedPlan.previewGoalFix();
     showDetails('node');
     requestAnimationFrame(()=>pausedPlanHeading.current?.focus({preventScroll:true}));
   };
@@ -909,7 +931,8 @@ export default function Workbench(){
   const applicationLayout=nodes.some(node=>node.data.spec.tool&&/^(app|browser|excel|word)\./.test(node.data.spec.tool))||!!run?.desktop_preview;
   const modelIssue=modelRunFailure(run);
   const reviewKind=runReviewKind(run);
-  const showRunProblem=!!modelIssue||!!reviewKind;
+  const goalReview=reviewKind==='goal_review'?run?.goal_review:undefined;
+  const showRunProblem=!!modelIssue||!!reviewKind&&!goalReview;
   const liveApproval=backgroundRun&&run?activeBackgroundApproval(run):undefined;
   const runStatus=run?displayRunStatus(liveApproval?'WAITING_APPROVAL':run.status,modelIssue?.kind,reviewKind):'';
   const visibleHistory=run?history.map(item=>item.run_id===run.run_id
@@ -942,9 +965,10 @@ export default function Workbench(){
   const canCancel=!!run&&!pausedDraft&&!showRunProblem&&backgroundRun&&['QUEUED','RUNNING','PAUSING','PAUSED','WAITING_APPROVAL','INTERRUPTED'].includes(run.status);
   const cancelBinding=run&&canCancel&&['PAUSED','INTERRUPTED'].includes(run.status)
     ?stable([run.run_id,run.version,run.status,run.checkpoint_id]):null;
-  const canResume=!!run&&!pausedDraft&&!showRunProblem&&!['COMPUTER_LIST_FOCUS_UNCONFIRMED','COMPUTER_TARGET_UNRESOLVED'].includes(run.failure?.code || '')
+  const hasRecoveryPoint=!!run&&!pausedDraft&&!showRunProblem&&!['COMPUTER_LIST_FOCUS_UNCONFIRMED','COMPUTER_TARGET_UNRESOLVED'].includes(run.failure?.code || '')
     &&['FAILED','PAUSED','INTERRUPTED'].includes(run.status)&&run.checkpoint_id&&backgroundRun;
-  const canEditPausedRun=canResume&&run?.status==='PAUSED'&&!run.edit_waits_for_review&&run.purpose_document?.schema_version===5;
+  const canResume=hasRecoveryPoint&&!goalReview;
+  const canEditPausedRun=hasRecoveryPoint&&run?.status==='PAUSED'&&!run.edit_waits_for_review&&run.purpose_document?.schema_version===5;
   const deliveryPanel=!run?.format_retired&&<WorkflowDeliveryPanel key={(viewingHistory?run?.workflow_id:workflowId)||'unbound'}
     workspace={boot?.workspace} workflowId={(viewingHistory?run?.workflow_id:workflowId)||undefined} history={history} run={run}
     active={detailsExpanded&&panel==='run'&&!boundary} onCurrent={setSnapshot}/>;
@@ -1103,8 +1127,8 @@ export default function Workbench(){
                 <button type="button" className="button secondary" disabled={editingLocked} onClick={()=>{
                   pausedPlan.closePreview();pausedPlanHeading.current?.focus({preventScroll:true});
                 }}>{pausedImpact.suggestion?.local?'放弃本地修改':pausedImpact.suggestion?'放弃建议':'关闭预览'}</button>
-                <button type="button" className="button primary" disabled={editingLocked}
-                  onClick={()=>void continueEditedRun()}>{pausedEditPending==='apply'?'正在应用…':'按新计划继续'}</button>
+                <button type="button" className="button primary" disabled={editingLocked||!!pausedImpact.goal_reviews?.length}
+                  onClick={()=>void continueEditedRun()}>{pausedEditPending==='apply'?'正在应用…':pausedImpact.goals_changed?'确认要求变更并继续':'按新计划继续'}</button>
               </>:<button type="button" className="button primary" disabled={editingLocked}
                 onClick={()=>void pausedPlan.check()}>{pausedEditPending==='preview'?'正在检查…':'检查修改影响'}</button>}
             </div>
@@ -1113,10 +1137,14 @@ export default function Workbench(){
           {pausedImpact&&pausedScope
             ?<PausedPlanImpact run={run} workflow={pausedDraft.workflow} preview={pausedImpact} scope={pausedScope}
               suggestion={pausedImpact.suggestion} onLocate={(nodeId,stepId)=>{
-                if(stepId)selectPurposeStep(nodeId,stepId);
-                else selectNode(nodeId);
+                const owner=pausedDraft.workflow.nodes.find(node=>node.id===nodeId);
+                if(stepId&&owner?.kind==='purpose'&&owner.subflow?.nodes.some(step=>step.id===stepId))selectPurposeStep(nodeId,stepId);
+                else if(owner&&!stepId)selectNode(nodeId);
+                else activateNode(null);
                 setImpactFocus({nodeId,stepId,keyboard:true});
-              }}/>
+              }}>
+              <GoalPreviewNotice workflow={pausedDraft.workflow} preview={pausedImpact} original={goalReview} goalFix={pausedImpact.goalFix}/>
+            </PausedPlanImpact>
             :<PausedPlanSuggestion key={pausedSuggestionTarget?.id} node={pausedSuggestionTarget}
               label={pausedSuggestionTarget?purposeNodeLabel(pausedDraft.workflow,pausedSuggestionTarget):''}
               configured={plannerConfigured} provider={boot?.planner_provider} disabled={editingLocked}
@@ -1199,6 +1227,7 @@ export default function Workbench(){
             if(!path||path.includes('\\')||path.split('/').some(part=>['','..','.'].includes(part)))return;
             const element=event.target instanceof Element?event.target:null;
             const card=element?.closest<HTMLElement>('[data-purpose-graph-node]');
+            if(card?.dataset.change==='removed')return;
             const field=element?.closest<HTMLElement>('[data-purpose-input]')?.dataset.purposeInput;
             const target=card?.dataset.purposeGraphNode||element?.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId;
             const position=hasSteps?flow.current?.screenToFlowPosition({x:event.clientX,y:event.clientY}):undefined;
@@ -1206,7 +1235,7 @@ export default function Workbench(){
           }}>
           {!editorToolbar&&viewActions}
           {drawGraph&&shownPurpose?<>
-            <PurposeCanvas key={purposeCanvasKey} workflow={shownPurpose}
+            <PurposeCanvas key={purposeCanvasKey} workflow={shownPurpose} comparison={comparison}
               layout={fullCanvas&&shownPurposeLayout.viewport?{...shownPurposeLayout,viewport:null}:shownPurposeLayout}
               onPickFile={historyLocked?undefined:(node,parent)=>{
                 setReadTarget({node,parent});readFileDialog.current?.showModal();
@@ -1218,7 +1247,7 @@ export default function Workbench(){
               onInspect={focusDock?inspectOnCanvas:undefined}
               onSelectStep={showingRevision?undefined:selectPurposeStep} onReview={reviewPurposeSteps}
               problem={viewingHistory?historyProblem:problem}
-              focus={pausedImpact?impactFocus:viewingHistory?historyFocus||pausedFocus:problemFocus||pausedFocus}
+              focus={pausedImpact?impactFocus||repairFocus:viewingHistory?historyFocus||pausedFocus:problemFocus||pausedFocus}
               onSelect={id=>{if(boundary)openBoundary(null);if(!viewingHistory&&!showingRevision){if(id)selectNode(id);else activateNode(null);}}}
               onChange={changePurpose} readOnly={editingLocked||!!draftPreview}
               onPositionsChange={movePurposeNodes} onSubflowLayoutChange={movePurposeSubflow}
@@ -1290,7 +1319,7 @@ export default function Workbench(){
             <h1>{authoringBlank?shownName:'开始新任务'}</h1>
             {!viewingHistory&&<><div className="empty-document-actions">
               <button className="button primary" type="button" disabled={editingLocked||!boot} onClick={()=>{
-                if(purposeGraph)appendPurposeNode(newPurposeNode(nextName('purpose',purposeGraph.nodes.map(node=>node.id))),{});
+                if(purposeGraph)appendPurposeNode(newPurposeNode(nextName('purpose',[...purposeGraph.nodes,...(pausedBaseline?.nodes??[])].map(node=>node.id))),{});
                 else{closeAuthoring();showGoal(addGoal());}
               }}><Target size={16}/>动手创作</button>
               {!pausedDraft&&<button className="button secondary" type="button" disabled={editingLocked||!boot} onClick={()=>startAuthoring(workflowScope)}><Sparkles size={16}/>用 AI 生成</button>}
@@ -1338,14 +1367,18 @@ export default function Workbench(){
           {canResume&&<button type="button" className={`button ${run.status==='FAILED'?'secondary':'primary'}`} disabled={busy||cancelPending} onClick={()=>void resume()}>
             {run.status==='PAUSED'?<Play size={14} aria-hidden="true"/>:<RotateCcw size={14} aria-hidden="true"/>}
             {run.status==='PAUSED'?'继续运行':run.browser_collection_progress&&run.failure?.node_id&&run.browser_collection_progress[run.failure.node_id]?'继续采集':'从检查点恢复'}</button>}
-          {canEditPausedRun&&<button type="button" className="button secondary" disabled={busy||cancelPending} onClick={startPausedEdit}>编辑计划</button>}
+          {canEditPausedRun&&!goalReview&&<button type="button" className="button secondary" disabled={busy||cancelPending} onClick={()=>startPausedEdit()}>编辑计划</button>}
           {canCancel&&<button type="button" className="button secondary" disabled={busy||cancelPending}
             aria-haspopup={cancelBinding?'dialog':undefined}
             onClick={()=>cancelBinding?setCancelReview(cancelBinding):void cancel()}>{cancelPending?<LoaderCircle size={14} className="spin" aria-hidden="true"/>:<X size={14} aria-hidden="true"/>}取消运行</button>}
           {canPause&&<p className="run-consequence">暂停会等当前步骤结束。取消后不能继续，已完成的操作会保留。</p>}
         </div>}
-        {run&&backgroundRun&&!pausedDraft&&<RunStateDetails run={run} canResume={!!canResume} canLocate={canLocateRunStep} onLocate={focusRunStep}/>}
+        {run&&backgroundRun&&!pausedDraft&&(goalReview
+          ?<GoalReviewPanel run={run} review={goalReview} busy={busy||cancelPending} canEdit={!!canEditPausedRun}
+             onLocate={canLocateRunStep(goalReview.step)?()=>focusRunStep(goalReview.step):undefined} onEdit={startPausedEdit}/>
+          :<RunStateDetails run={run} canResume={!!canResume} canLocate={canLocateRunStep} onLocate={focusRunStep}/>)}
         {run&&liveApproval&&<BackgroundApproval run={run}/>}
+        {run&&backgroundRun&&!pausedDraft&&<BackgroundEvidence key={run.run_id} run={run} nodeId={current?.id} onActivity={updateBackground}/>}
         {modelContinueIssue&&<p className="error-note" role="alert">{modelContinueIssue.message}</p>}
         {run&&showRunProblem&&<RunReviewPanel run={run} heading={runReviewHeading} hasResults={hasCompletedRunOutputs(run,runWorkflow)}
           busy={busy||cancelPending} continuing={modelContinuePending} onContinue={continueModel&&continueVisibleRun}
@@ -1387,6 +1420,8 @@ export default function Workbench(){
           {run?.current_action&&['RUNNING','PAUSING','CANCELLING'].includes(run.status)&&<div className="current-desktop-action" aria-live="polite"><LoaderCircle size={14} className="spin"/><strong>{run.current_action.action}</strong><span>{run.current_action.application} · {resolveRunStep(run,run.current_action.node)?.label || '当前步骤'} · {run.current_action.step}/{run.current_action.total}</span></div>}
           {run?.status==='REJECTED'&&!runIssue&&<p className="error-note">操作已被阻止。</p>}
           {run?.archive_declined&&<p className="studio-meta">已拒绝使用备用归档。已核验记录仍可下载。</p>}
+          {run?.repair_declined==='browser_page'&&<p className="studio-meta">已停止采集。已采集的记录保留在本次运行中，未生成完整表格。</p>}
+          {run?.repair_declined==='chart_type'&&<p className="studio-meta">已停止绘图，原工作流仍使用饼图。</p>}
           {run&&!backgroundRun&&<p className="desktop-preview-note">此运行只有历史执行记录。核对原产物与操作结果后，可创建新的后台运行。</p>}
           {run?.purpose_document&&run.purpose_document.nodes.some(node=>node.kind==='purpose'||run.business_agents?.[node.id])&&<section className="studio-run-outputs" aria-label="目标完成情况">
             <h3>目标完成情况</h3>
@@ -1401,7 +1436,7 @@ export default function Workbench(){
                   else selectNode(card.id);
                 }}/>;
               if(card.kind!=='purpose')return agent?[<details key={card.id} className="node-verification">
-                <summary>{purposeNodeTitle(card)} · {STATUS[agent.status]||'状态未记录'}</summary>{details}
+                <summary>{purposeNodeLabel(run.purpose_document!,card)} · {STATUS[agent.status]||'状态未记录'}</summary>{details}
               </details>]:[];
               const status=runPurposeProgress?.[card.id];
               const modelStep=!!modelIssue&&run.purpose_trace?.steps[modelIssue.node_id]?.node===card.id;
@@ -1436,7 +1471,6 @@ export default function Workbench(){
             })}
           </section>}
           {run&&run.status!=='SUCCEEDED'&&!run.format_retired&&!showRunProblem&&<RunOutputs run={run} workspace={boot?.workspace} workflow={runWorkflow} history={history} onOpenRun={openLinkedRun}/>}
-          {run&&backgroundRun&&<BackgroundEvidence run={run} nodeId={current?.id}/>}
           {run&&<DesktopPreview run={run}/>}
           {run ? <details className="studio-run-technical" data-testid="run-technical">
             <summary><span>版本与核验详情</span><ChevronRight size={15}/></summary>
@@ -1621,7 +1655,10 @@ export default function Workbench(){
             const parent=purposeGraph.nodes.find(node=>node.id===purposeInsert.parent);
             const local=parent?.kind==='purpose'?(getSubflowCandidate(parent,purposePreview)?.subflow||parent.subflow)?.nodes||[]:purposeGraph.nodes;
             if(local.length>=12)return;
-            const used=local.map(node=>node.id);
+            // Replacing a removed card must not inherit its identity or its completed result.
+            const previous=pausedBaseline?.nodes.find(node=>node.id===parent?.id)??parent;
+            const reserved=previous?.kind==='purpose'?previous.subflow?.nodes:pausedBaseline?.nodes;
+            const used=[...local,...(reserved??[])].map(node=>node.id);
             nodeLibrary.current?.close();
             if('purpose'in choice)appendPurposeNode(newPurposeNode(nextName('purpose',used),choice.purpose));
             else if('content'in choice)appendPurposeNode(newContentOperation(nextName('content',used)));

@@ -7,6 +7,78 @@ import {formatRecordGroupName, resolveRunStep, runWriteTarget} from '../runLabel
 import type {PlanDecision, Run} from '../types';
 import './run-review.css';
 
+function RepairImpact({run,decision}:{run:Run;decision:PlanDecision}) {
+  const scope=decision.repair_scope;
+  if(!scope)return null;
+  const names=scope.dependents.map(id=>resolveRunStep(run,id)?.label).filter(Boolean);
+  const retainedAI=Object.values(run.business_agents??{}).flatMap(agent=>Object.values(agent.steps))
+    .filter(step=>step.status==='SUCCEEDED'&&step.model_calls>0&&!step.unconfirmed_requests).length;
+  return <div className="plan-repair-scope" aria-label="调整范围">
+    {scope.retained>0&&<span>保留已完成的 {scope.retained} 步</span>}
+    {retainedAI>0&&retainedAI<=scope.retained&&<span>其中 {retainedAI} 个已调用 AI 的步骤无需重跑</span>}
+    {scope.independent>0&&<span>另有 {scope.independent} 步不受影响</span>}
+    {scope.dependents.length>0&&<span>后续步骤
+      <strong>{names.length===scope.dependents.length&&names.length<=3
+        ?names.join('、'):`${scope.dependents.length} 个步骤`}</strong>
+    </span>}
+  </div>;
+}
+
+function AlternativeChoice({decision,busy,onChoose}:{
+  decision:PlanDecision;busy:boolean;onChoose:(choice:string)=>void;
+}) {
+  const option=decision.options?.[0];
+  if(!option)return null;
+  const chart=decision.kind==='chart_type';
+  const page=decision.kind==='browser_page';
+  const accept=chart?'改用条形图并继续':page?'从第 '+decision.page_number+' 页继续':'确认使用归档并继续';
+  return <>
+    {chart?<><p className="run-plan-preview">饼图 → <strong>条形图</strong></p>
+      <p>保留原有分类、数值和保存位置。条形图展示数值大小，不再标注占比。</p></>
+      :page?<><p className="run-plan-preview">已采集 <strong>{decision.collected} / {decision.total}</strong> 条记录</p>
+        <p>将通过原列表上的页码继续采集。打开后先核对页码和记录总数，完整性通过核验后才会导出。</p></>
+      :<><p>归档入口 <strong>{decision.archive_label}</strong> · {decision.archive_scope}</p>
+        <p>使用归档后将核验统计范围和总数，再从暂停处补齐。停止时仍可下载已核验记录。</p></>}
+    <div className="run-review-actions">
+      <button className="button primary" type="button" disabled={busy}
+        onClick={()=>onChoose(option)}><Play size={14} aria-hidden="true"/>{accept}</button>
+      {decision.decline_option&&<button className="button secondary" type="button" disabled={busy}
+        onClick={()=>onChoose(decision.decline_option!)}>{chart?'保留原计划并停止':page?'停止采集':'拒绝归档并停止'}</button>}
+    </div>
+  </>;
+}
+
+function ColumnChoice({decision,busy,onChoose}:{
+  decision:PlanDecision;busy:boolean;onChoose:(choice:string)=>void;
+}) {
+  const options=decision.options??[];
+  const [choice,setChoice]=useState(options.length===1?options[0]:'');
+  return <form onSubmit={e=>{e.preventDefault();if(!busy&&options.includes(choice))onChoose(choice);}}>
+    <p>已在本机试算{decision.checked_steps?.length?`，并核对后续 ${decision.checked_steps.length} 步的数据要求`:''}。
+      {!!decision.downstream_rejections&&<>已排除 {decision.downstream_rejections} 个不符合要求的选项。</>}
+      请确认列的业务含义。</p>
+    {options.length<=6
+      ? <fieldset className="plan-data-choices"><legend>选择{decision.column_usage}列</legend>
+        {options.map(name=><label key={name}>
+          <input type="radio" name="source-column" checked={choice===name} value={name}
+            disabled={busy} onChange={()=>setChoice(name)}/><span>{name}</span>
+        </label>)}
+      </fieldset>
+      : <label className="parameter"><span>选择{decision.column_usage}列</span>
+        <select value={choice} disabled={busy} required onChange={e=>setChoice(e.target.value)}>
+          <option value="">请选择</option>
+          {options.map(name=><option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>}
+    <div aria-live="polite">{choice&&<p className="run-plan-preview">
+      本次调整　{decision.requested_column} → <strong>{choice}</strong>
+    </p>}</div>
+    <button className="button primary" type="submit" disabled={busy||!options.includes(choice)}>
+      <Play size={14} aria-hidden="true"/>确认列名并继续
+    </button>
+  </form>;
+}
+
 function PlanChoice({options, methods, counts, step, busy, onChoose}: {
   options:string[]; methods:PlanDecision['option_methods']; counts:PlanDecision['option_counts'];
   step?:string; busy:boolean; onChoose:(choice:string)=>void;
@@ -77,17 +149,13 @@ export default function RunReviewPanel({run, heading, hasResults, busy, continui
       {decision ? <>
         <p>{decision.reason}</p>
         <PlanEvidence run={run} step={decision.node_id} digest={decision.evidence_sha256}/>
-        {decision.kind === 'browser_archive' && !!decision.options?.length && onChoose && <>
-          <p>归档入口 <strong>{decision.archive_label}</strong> · {decision.archive_scope}</p>
-          <p>使用归档后将核验统计范围和总数，再从暂停处补齐。停止时仍可下载已核验记录。</p>
-          <div className="run-review-actions">
-            <button className="button primary" type="button" disabled={busy}
-              onClick={() => onChoose(decision.options![0])}><Play size={14} aria-hidden="true"/>确认使用归档并继续</button>
-            {decision.decline_option && <button className="button secondary" type="button" disabled={busy}
-              onClick={() => onChoose(decision.decline_option!)}>拒绝归档并停止</button>}
-          </div>
-        </>}
-        {decision.kind !== 'browser_archive' && !!decision.options?.length && onChoose && <>
+        <RepairImpact run={run} decision={decision}/>
+        {decision.kind && decision.kind !== 'column_binding' && onChoose &&
+          <AlternativeChoice decision={decision} busy={busy} onChoose={onChoose}/>}
+        {decision.kind === 'column_binding' && !!decision.options?.length && onChoose &&
+          <ColumnChoice key={JSON.stringify([run.run_id,decision.checkpoint_id,decision.revision,decision.options])}
+            decision={decision} busy={busy} onChoose={onChoose}/>}
+        {!decision.kind && !!decision.options?.length && onChoose && <>
           <p>确认后从暂停处继续，已完成的步骤和结果会保留。</p>
           <PlanChoice key={JSON.stringify([run.run_id,run.checkpoint_id,run.plan_revisions?.at(-1)?.revision,decision])}
             options={decision.options} methods={decision.option_methods} counts={decision.option_counts}

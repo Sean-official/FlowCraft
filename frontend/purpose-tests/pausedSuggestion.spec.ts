@@ -144,6 +144,7 @@ for(const mode of ['手动编辑','AI 建议']){
         expect.objectContaining({node_id:'chart',after:'销售额草稿标题'}),
       ]));
       await expect(impact(page).getByRole('heading')).toHaveText('AI 建议 · 按地区汇总销售额');
+      await action(page,'展开明细').click();
       await expect(impact(page).getByRole('row',{name:/图表标题/}).getByRole('rowheader')).toContainText('手动编辑');
       await expect(impact(page).getByRole('row',{name:/筛选条件/}).getByRole('rowheader')).toContainText('AI 建议');
       await action(page,'收起明细').click();
@@ -172,6 +173,8 @@ for(const mode of ['手动编辑','AI 建议']){
     }
     expect(preview).toMatchObject({invalidated_steps:['regions'],retained_steps:['orders','pending','products','shipments'],
       pending_steps:['regions','chart','summary'],affected_steps:['regions','chart'],invalidated_breakpoints:[]});
+    await expect(page.getByTestId('task-regions')).toHaveAttribute('data-change','changed');
+    await action(page,'展开明细').click();
     const filterRow=impact(page).getByRole('row',{name:/筛选条件/});
     await expect(filterRow.getByRole('cell')).toHaveText(['不限','发货状态等于已发货']);
     await expect(impact(page).getByRole('region',{name:'重新计算'})).toContainText('按地区汇总销售额');
@@ -254,6 +257,8 @@ for(const configured of [false,true]){
     }
     const {preview}=await requestSuggestion(page,checkpoint.run_id,'chart','标题改为地区销售额',true);
     await expect(impact(page).getByRole('heading')).toHaveText('本地修改 · 绘制销售额对比图');
+    await expect(impact(page).locator('.impact-field-summary')).toContainText('地区销售额');
+    await action(page,'展开明细').click();
     await expect(impact(page).getByRole('row',{name:/图表标题/}).getByRole('cell')).toHaveText([landingTitle,'地区销售额']);
     expect(preview).toMatchObject({invalidated_steps:[],affected_steps:['chart']});
     await applyPreview(page,checkpoint.run_id,preview);
@@ -272,6 +277,7 @@ test('手动修改两条分析分支并拒绝改写已导出的清单',async({pa
   expect(checked.ok(),await checked.text()).toBe(true);
   expect(await checked.json()).toMatchObject({invalidated_steps:['regions','products'],
     affected_steps:['regions','products','chart','summary']});
+  await action(page,'展开明细').click();
   await expect(impact(page).getByRole('region',{name:'重新计算'})).toContainText('按商品统计销量');
   await selectNode(page,'shipments');
   await nodeSettings(page).getByRole('textbox',{name:'工作簿路径',exact:true}).fill('再次导出发货清单.xlsx');
