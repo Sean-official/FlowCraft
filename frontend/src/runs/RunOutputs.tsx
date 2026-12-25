@@ -50,9 +50,18 @@ export default function RunOutputs({run,workflow,history,workspace,completedOnly
   if(!fixed.length&&!goals.length)return !completedOnly&&run.status==='SUCCEEDED'&&!workflow.deliverables?.length
     ?<section className="studio-run-outputs" aria-label="本次运行的成果"><h3>本次运行的成果</h3><p>这次运行没有可查看的成果。</p></section>
     :null;
+  const declaredFiles=new Set(workflow.deliverables?.filter(item=>item.source.output==='path').map(item=>item.source.node));
   const upstream=new Set(workflow.edges.map(edge=>edge.source));
-  const finalFiles=fixed.filter(({node})=>!upstream.has(node.id));
-  const otherFiles=fixed.filter(({node})=>upstream.has(node.id));
+  // A requested file may also feed another step. Only infer terminal outputs
+  // for workflows with no delivery declarations.
+  const isFinal=(id:string)=>workflow.deliverables?.length?declaredFiles.has(id):!upstream.has(id);
+  const finalFiles=fixed.filter(({node})=>isFinal(node.id));
+  const otherFiles=fixed.filter(({node})=>!isFinal(node.id));
+  const previousSteps=new Set(completedOnly&&run.status==='PAUSED'&&run.paused_before
+    ?workflow.edges.filter(edge=>edge.target===run.paused_before).map(edge=>edge.source):[]);
+  const previousFiles=fixed.filter(({node})=>previousSteps.has(node.id));
+  const primary=completedOnly?(previousFiles.length?previousFiles:fixed):finalFiles.length?finalFiles:otherFiles;
+  const secondary=completedOnly?fixed.filter(item=>!primary.includes(item)):finalFiles.length?otherFiles:[];
   const runPath=`artifacts/${encodeURIComponent(run.run_id)}`;
   function fixedFile({node,value}:typeof fixed[number]){
     const {operation:authored}=resolveExecutionStep(run.purpose_document,run.purpose_trace,node.id);
@@ -130,10 +139,10 @@ export default function RunOutputs({run,workflow,history,workspace,completedOnly
       </article>;
     })}
     {!!fixed.length&&<>
-      {!completedOnly&&<h3>{finalFiles.length?'成果文件':'已完成步骤的文件'}</h3>}
-      {(completedOnly?fixed:finalFiles.length?finalFiles:otherFiles).map(fixedFile)}
-      {!completedOnly&&!!finalFiles.length&&!!otherFiles.length&&<details className="intermediate-files">
-        <summary>过程文件（{otherFiles.length}）</summary>{otherFiles.map(fixedFile)}
+      {!completedOnly&&<h3>{finalFiles.length&&workflow.deliverables?.length?'已列入交付的文件':'已完成步骤的文件'}</h3>}
+      {primary.map(fixedFile)}
+      {!!secondary.length&&<details className="intermediate-files">
+        <summary>{completedOnly?'其他已完成步骤':'过程文件'}（{secondary.length}）</summary>{secondary.map(fixedFile)}
       </details>}
     </>}
   </>;

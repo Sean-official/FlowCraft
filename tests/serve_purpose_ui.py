@@ -103,6 +103,20 @@ class SimulatedPurposeGateway:
                 'provider': 'test-simulation',
             }
         if 'purpose' not in request:
+            if request['instruction'].startswith('提取学期目录.json 的本期记录'):
+                save = '单独保存为' in request['instruction']
+                target = '核对后课表.csv' if not save else '保留明细课表.csv'
+                intermediate = '本期记录.json' if save else '本期记录（供核对）'
+                selection = {'selection': '["本期"]', **({'target': intermediate} if save else {})}
+                return {'workflow': {
+                    'schema_version': 5, 'name': '课程安排', 'nodes': [
+                        {'id': 'find', 'tool': 'file.find', 'inputs': {'directory': '', 'pattern': '学期目录.json'}},
+                        {'id': 'extract', 'tool': 'json.select', 'inputs': selection},
+                        {'id': 'publish', 'tool': 'data.export_csv', 'inputs': {'target': target}},
+                    ], 'bindings': [binding('find', 'extract', 'source'), binding('extract', 'publish', 'source')],
+                    'deliverables': [{'name': intermediate, 'source': output('extract')},
+                                     {'name': target, 'source': output('publish')}],
+                }}, {'provider': 'test-simulation'}
             if request['instruction'] == '从测验.csv 筛选状态为有效的测验，按班级统计平均分和最高分，先让我核对汇总结果，再导出成绩汇总.csv':
                 def transform(step, rules):
                     return {'id': step, 'tool': 'data.transform', 'inputs': {'rules': json.dumps(rules, ensure_ascii=False)}}

@@ -38,7 +38,7 @@ from flowcraft.workflows.purpose.planning_groups import group_draft_results
 from flowcraft.workflows.purpose.planning_checks import bind_explicit_goal_checks, preserve_goal_checks
 from flowcraft.workflows.purpose.planning_goals import (
     check_card_connections, check_card_formats, check_card_publications, check_draft_connections, check_draft_formats,
-    check_named_deliveries, named_outputs,
+    check_named_deliveries, named_outputs, remove_repeated_exports, separate_step_results,
 )
 from flowcraft.workflows.purpose.planning_evidence import (
     downstream_labels, explicitly_required, grounded_fields, has_public_entry, is_public_entry, mentions_web,
@@ -234,6 +234,7 @@ AI 内容处理为 {"id":"step_id","kind":"content","instruction":"只用给定�
 agent 填 version、tools（允许的工具）、initial_tools（其中需要初始载入的工具）、max_model_calls、max_tool_calls、max_tokens。
 初始未加载的已允许工具可现场检索。节点只可调用已绑定材料上的原生工具；无需现场选择时使用固定操作或 agent:null。
 为每份资料声明独立的命名输入并建立绑定。AI 内容处理只分析已绑定资料，其他步骤负责网页或应用操作。
+内容处理要求引用对应材料的 label，保持名称一致。材料槽已经提供文件内容，避免要求模型另找同名文件。
 image 材料使用 PNG 或 JPEG 的项目文件或经核验的上游业务图片。多图比较使用逐一命名的 image 输入。
 界面观察帧与内容材料的授权独立，只能把已声明为业务产物且绑定到 image 输入的文件用于内容处理。
 为 Excel 分析页面证据时，绑定 browser.collect_pages 的 path 到内容处理的 json 材料槽；
@@ -294,6 +295,7 @@ subflow 用 nodes、bindings、order 描述内部步骤，用 input_map 把业�
 required_outputs 列出任务中已明确点名的文件。publication 为 true 时必须填写对应 target。
 用户明确点名多份输出时，为每份文件保留单独的生产者和交付声明。保留用于完成条件的核验步骤及其证据来源。
 已有后续使用者的中间表、核对记录和分析草稿可在步骤结果中查看。仅在用户要求另行交付时，才把这些中间结果列入 deliverables。
+要求先看、核对或确认中间结果时，保留该步骤和数据连接即可。用户还明确要求保存、导出或作为独立成果时，才同时列入交付清单。
 每个步骤都应服务于已声明的交付、完成条件或经数据绑定或顺序关联的操作。依赖目录中缺失的后端时说明缺口。
 交付物形如 {{"name":"交付名称","source":{{"node":"节点ID","output":"输出名"}}}}。
 你没有读取文件、执行、派发应用或授予权限的能力。"""
@@ -630,6 +632,7 @@ _ADMISSION_GUIDANCE = {
     'EXECUTION_STEP_REQUIRED': '整图建议需要具体执行步骤。',
     'FILE_SELECTION': '请从工作空间选择文件，或绑定上游产物。指定发布位置时请写出完整的项目相对路径。',
     'FILE_QUERY': '请提供要查找的文件名或匹配规则。',
+    'DELIVERY_TARGET_CONFLICT': '有一项保存位置可能把操作说明当成了文件名。请用引号标出每个文件名，再生成计划。',
     'PUBLIC_URL': '请提供要读取的公开 HTTPS 地址。',
     'PUBLIC_WEB_ENTRY_CHANGED': '模型选用的起始地址与用户提供的入口不符。请沿用已给出的地址，并在执行时查找站内入口。',
     'PUBLIC_WEB_QUERY': '站内搜索词须来自本次任务里明确给出的关键词。',
@@ -880,7 +883,7 @@ def _request_candidate(gateway, task, available, *, expansion, record, catalog_c
     }
     system = (_EXPANSION_PROMPT if expansion else _DRAFT_PROMPT) + _BLOCKER_PROMPT
     system += '\n独立核验要求由宿主按操作者的明确要求附加。只生成响应格式列出的计划字段。'
-    template = 'purpose_expansion_v4' if expansion else 'purpose_draft_v5'
+    template = 'purpose_expansion_v5' if expansion else 'purpose_draft_v6'
     if restrictions := available.get('restrictions'):
         capabilities['restrictions'] = restrictions
         system += ('\n仅当任务必须使用 availability.restrictions 中已禁用的能力时，返回空方案并将 '
@@ -1038,7 +1041,8 @@ def suggest_purpose_draft(
         task = {'instruction': instruction}
         if entries := public_entries(instruction):
             task['public_entries'] = entries
-        goals = named_outputs(instruction)
+        mistaken_names = {}
+        goals = named_outputs(instruction, mistaken_names=mistaken_names)
         if goals:
             task['required_outputs'] = [{'path': goal.path, 'publication': goal.publication} for goal in goals]
         answer = _request_candidate(gateway, task, available, expansion=False,
@@ -1062,7 +1066,12 @@ def suggest_purpose_draft(
         )})
         validate_execution_candidate(proposed)
         check_draft_formats(proposed, available)
-        covered = check_named_deliveries(proposed, goals, available)
+        reviewed = remove_repeated_exports(proposed, goals, mistaken_names)
+        if reviewed is not proposed:
+            # A duplicate export can make a requested review stop ambiguous.
+            reviewed = bind_explicit_goal_checks(reviewed, instruction)
+        covered = check_named_deliveries(reviewed, goals, available)
+        covered = separate_step_results(covered, instruction, goals)
         if covered is not proposed:
             validate_execution_candidate(covered)
             proposed = covered

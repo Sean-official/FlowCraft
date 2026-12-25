@@ -54,6 +54,50 @@ def content_gateway(calls, *, model=MODEL, timed_out=False, before_terminal=None
     return OpenAIGateway(ModelSettings('simulated-test-key', model, role='content'), httpx.MockTransport(complete))
 
 
+@pytest.mark.parametrize('mentioned', [True, False])
+def test_verified_reference_links_a_filename_to_its_label_without_revealing_new_paths(tmp_path, mentioned):
+    workspace = tmp_path / 'project'
+    workspace.mkdir()
+    incoming = workspace / 'private-directory'
+    incoming.mkdir()
+    (incoming / '反馈.txt').write_text(SOURCE, encoding='utf-8')
+    instruction = '提取反馈.txt中的变化' if mentioned else '提取变化'
+    workflow = PurposeWorkflowSpec.model_validate({
+        'schema_version': 5, 'name': '反馈分析',
+        'nodes': [{'id': 'find', 'tool': 'file.find',
+                   'inputs': {'directory': 'private-directory', 'pattern': '反馈.txt'}},
+                  {'id': 'review', 'kind': 'content', 'instruction': instruction,
+                   'inputs': {'comments': {'kind': 'text', 'label': '学生反馈原文'}},
+                   'output': {'kind': 'json', 'required_fields': ['changes']}}],
+        'bindings': [{'source': {'node': 'find', 'output': 'path'}, 'target': {'node': 'review', 'input': 'comments'}}],
+        'deliverables': [{'name': '摘要', 'source': {'node': 'review', 'output': 'path'}}],
+    })
+    calls = []
+    report, _ = run_workflow(workflow, workspace, tmp_path / 'runs', content_authorized=True,
+                             content_gateway=content_gateway(calls))
+    assert report['status'] == 'SUCCEEDED' and len(calls) == 1
+    outgoing = calls[0]['input']
+    block = json.loads(outgoing[1]['content'][0]['text'])['materials']['comments']
+    assert block['label'] == '学生反馈原文' and block['content'] == SOURCE
+    request = json.loads(outgoing[-1]['content'][-1]['text'])
+    assert request['instruction'] == instruction
+    assert request.get('verified_references') == ({'comments': '反馈.txt'} if mentioned else None)
+    payload = json.dumps(outgoing, ensure_ascii=False)
+    assert 'private-directory' not in payload
+    assert ('反馈.txt' in payload) == mentioned
+
+
+def test_ambiguous_or_managed_names_are_not_confirmed_as_operator_sources():
+    from flowcraft.workflows.nodes.content import _verified_references
+
+    evidence = {'a': {'path': 'first/notes.txt', 'kind': 'text'},
+                'b': {'path': 'second/NOTES.txt', 'kind': 'text'},
+                'c': {'path': '.flowcraft-artifacts/run/report.txt', 'kind': 'text'},
+                'd': {'path': 'export.txt', 'kind': 'text', 'upstream': {'tool': 'text.write'}},
+                'e': {'path': 'memo.txt', 'kind': 'text'}}
+    assert not _verified_references('Compare notes.txt, report.txt, export.txt and old_memo.txt', evidence)
+
+
 def test_saved_web_run_requires_current_session_revision_and_content_model(tmp_path):
     workspace = tmp_path / 'workspace'
     workspace.mkdir()

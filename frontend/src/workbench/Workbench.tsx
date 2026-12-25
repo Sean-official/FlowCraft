@@ -933,6 +933,7 @@ export default function Workbench(){
   const reviewKind=runReviewKind(run);
   const goalReview=reviewKind==='goal_review'?run?.goal_review:undefined;
   const showRunProblem=!!modelIssue||!!reviewKind&&!goalReview;
+  const showStepResults=showRunProblem||(run?.status==='PAUSED'&&!!run.paused_before&&!run.format_retired);
   const liveApproval=backgroundRun&&run?activeBackgroundApproval(run):undefined;
   const runStatus=run?displayRunStatus(liveApproval?'WAITING_APPROVAL':run.status,modelIssue?.kind,reviewKind):'';
   const visibleHistory=run?history.map(item=>item.run_id===run.run_id
@@ -1391,10 +1392,10 @@ export default function Workbench(){
           {deliveryPanel}
           <RunOutputs run={run} workspace={boot?.workspace} workflow={runWorkflow} history={history} onOpenRun={openLinkedRun}/>
         </section>}
+        {run&&showStepResults&&!pausedDraft&&<RunOutputs run={run} workspace={boot?.workspace} workflow={runWorkflow} history={history} completedOnly onOpenRun={openLinkedRun}/>}
         {pendingRuns}
         {run&&<BrowserCollectionResults run={run}/>}
         {run&&<BrowserCollectionHistory run={run} visible={panel==='run'&&detailsExpanded}/>}
-          {run&&showRunProblem&&<RunOutputs run={run} workspace={boot?.workspace} workflow={runWorkflow} history={history} completedOnly onOpenRun={openLinkedRun}/>}
           {runIssue&&!showRunProblem&&<FailurePanel failure={runIssue}
             onSelectNode={runIssue.node_id&&canLocateRunStep(runIssue.node_id)?focusRunStep:undefined}/>}
           {run&&backgroundRun&&currentPurposeRun?.run_id===run.run_id&&!viewingHistory&&!workflowLocked&&
@@ -1416,7 +1417,7 @@ export default function Workbench(){
           {run?.purpose_document&&run.schedule?.length&&!run.format_retired?
             <ExecutionPlan workflow={run.purpose_document} schedule={run.schedule} trace={run.purpose_trace}
               run={run} canLocate={canLocateRunStep} onLocate={focusRunStep}/>:null}
-          {run?.status!=='SUCCEEDED'&&(showRunProblem?<details key={runId} className="intermediate-files"><summary>交付记录</summary>{deliveryPanel}</details>:deliveryPanel)}
+          {run?.status!=='SUCCEEDED'&&(showStepResults?<details key={runId} className="intermediate-files"><summary>交付记录</summary>{deliveryPanel}</details>:deliveryPanel)}
 
           {run?.current_action&&['RUNNING','PAUSING','CANCELLING'].includes(run.status)&&<div className="current-desktop-action" aria-live="polite"><LoaderCircle size={14} className="spin"/><strong>{run.current_action.action}</strong><span>{run.current_action.application} · {resolveRunStep(run,run.current_action.node)?.label || '当前步骤'} · {run.current_action.step}/{run.current_action.total}</span></div>}
           {run?.status==='REJECTED'&&!runIssue&&<p className="error-note">操作已被阻止。</p>}
@@ -1471,7 +1472,7 @@ export default function Workbench(){
               </details>];
             })}
           </section>}
-          {run&&run.status!=='SUCCEEDED'&&!run.format_retired&&!showRunProblem&&<RunOutputs run={run} workspace={boot?.workspace} workflow={runWorkflow} history={history} onOpenRun={openLinkedRun}/>}
+          {run&&run.status!=='SUCCEEDED'&&!run.format_retired&&!showStepResults&&<RunOutputs run={run} workspace={boot?.workspace} workflow={runWorkflow} history={history} onOpenRun={openLinkedRun}/>}
           {run&&<DesktopPreview run={run}/>}
           {run ? <details className="studio-run-technical" data-testid="run-technical">
             <summary><span>版本与核验详情</span><ChevronRight size={15}/></summary>

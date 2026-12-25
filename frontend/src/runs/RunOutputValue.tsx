@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {Copy,Download,FileCheck2,Image,Table2} from 'lucide-react';
 import {apiArtifactPreview,apiDownload} from '../shared/api';
 import type {ArtifactFile,TablePreview} from './types';
@@ -14,13 +14,20 @@ export function resultFileSize(bytes:number) {
   return `${fileSize.format(bytes)} 字节`;
 }
 
-function InlineValue({text}:{text:string}){
+function InlineValue({text,structured=false}:{text:string;structured?:boolean}){
   const [status,setStatus]=useState('');
   const snippet=text.slice(0,MAX_TEXT);
   const truncated=snippet.length<text.length;
+  // Decode escaped letters in the preview only. A literal double backslash,
+  // the original copy text and every numeric token must stay unchanged.
+  const display=structured?snippet.replace(/\\\\|\\u([0-9a-f]{4})/gi,(raw,hex?:string)=>{
+    if(!hex)return raw;
+    const character=String.fromCharCode(parseInt(hex,16));
+    return /[\p{L}\p{N}\p{M}]/u.test(character)?character:raw;
+  }):snippet;
   if(!text.length)return <p>文本内容为空。</p>;
   return <div className="run-inline-value">
-    <pre>{snippet}</pre>
+    <pre>{display}</pre>
     <div>
       <button type="button" className="button secondary" onClick={()=>{
         setStatus('');
@@ -48,7 +55,12 @@ function TableView({preview,label}:{preview:TablePreview;label:string}){
   if(!preview.rows.length)return <p>没有可预览的数据行。</p>;
   return <details className="run-file-text">
     <summary>{`预览表格（${preview.rows.length} 行）`}</summary>
-    <div className="run-table-preview" tabIndex={0} aria-label={`${label} 表格预览`}>
+    <TableGrid preview={preview} label={label}/>
+  </details>;
+}
+
+function TableGrid({preview,label}:{preview:TablePreview;label:string}){
+  return <div className="run-table-preview" tabIndex={0} aria-label={`${label} 表格预览`}>
       <table aria-label={`${label} 预览数据`}>
         <thead><tr>{preview.columns.map((column,index)=><th key={index} scope="col">{column}</th>)}</tr></thead>
         <tbody>{preview.rows.map((row,index)=><tr key={index}>{preview.columns.map((_,column)=>{
@@ -56,8 +68,43 @@ function TableView({preview,label}:{preview:TablePreview;label:string}){
           return <td key={column}>{typeof value==='boolean'?(value?'是':'否'):value}</td>;
         })}</tr>)}</tbody>
       </table>
-    </div>
-  </details>;
+    </div>;
+}
+
+function jsonTable(text:string):{preview:TablePreview;total:number}|null{
+  if(text.length>1_048_576)return null;
+  try{
+    const data=JSON.parse(text,(_key,value,context?:{source?:string})=>{
+      if(typeof value!=='number')return value;
+      if(context?.source)return context.source;
+      if(!Number.isSafeInteger(value))throw new Error('Use the source text for precise numbers');
+      return value;
+    });
+    const records=Array.isArray(data)?data:data?.records;
+    if(!Array.isArray(records)||!records.length)return null;
+    const columns=Array.isArray(data)?Object.keys(records[0]??{}):data.columns;
+    if(!Array.isArray(columns)||!columns.length||columns.length>64||!columns.every(c=>typeof c==='string'&&c.trim())||
+       new Set(columns).size!==columns.length)return null;
+    const rows:TablePreview['rows']=[];
+    for(const row of records.slice(0,20)){
+      if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==columns.length||
+         !columns.every(c=>Object.hasOwn(row,c)&&(row[c]===null||typeof row[c]!=='object')))return null;
+      rows.push(columns.map(c=>row[c]));
+    }
+    return {preview:{columns,rows},total:records.length};
+  }catch{return null;}
+}
+
+function JsonFilePreview({text,label}:{text:string;label:string}){
+  const table=useMemo(()=>jsonTable(text),[text]);
+  if(!table)return <InlineValue text={text} structured/>;
+  return <>
+    <p>共 {table.total} 行{table.total>table.preview.rows.length?'，显示前 '+table.preview.rows.length+' 行':''}</p>
+    <TableGrid preview={table.preview} label={label}/>
+    <details className="intermediate-files"><summary>查看原始数据</summary>
+      <InlineValue text={text} structured/>
+    </details>
+  </>;
 }
 
 function ImageView({path,label}:{path:string;label:string}){
@@ -79,7 +126,7 @@ function ImageView({path,label}:{path:string;label:string}){
   </figure>:<small role="status">正在读取图片…</small>;
 }
 
-function FileTextView({path,structured}:{path:string;structured:boolean}){
+function FileTextView({path,structured,label}:{path:string;structured:boolean;label:string}){
   const [open,setOpen]=useState(false),[text,setText]=useState<string|null>(null),[failed,setFailed]=useState(false);
   useEffect(()=>{
     setText(null);setFailed(false);
@@ -92,8 +139,9 @@ function FileTextView({path,structured}:{path:string;structured:boolean}){
     return ()=>request.abort();
   },[path,open]);
   return <details className="run-file-text" onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary>{structured?'查看原始数据':'阅读内容'}</summary>
-    {open&&(failed?<small role="status">此文件暂不可在线阅读，请下载后打开。</small>:text===null?<small role="status">正在读取文件…</small>:<InlineValue text={text}/>)}
+    <summary>{structured?'预览数据':'阅读内容'}</summary>
+    {open&&(failed?<small role="status">此文件暂不可在线阅读，请下载后打开。</small>:text===null?<small role="status">正在读取文件…</small>
+      :structured?<JsonFilePreview text={text} label={label}/>:<InlineValue text={text}/>)}
   </details>;
 }
 
@@ -123,7 +171,7 @@ export default function RunOutputValue({kind,value,file,path,label,location}:{
     {file.preview&&<TableView preview={file.preview} label={label}/>}
     {path&&kind==='image'&&<ImageView path={path} label={label}/>}
     {path&&(kind==='text'||kind==='json'||format==='txt'||format==='md'||format==='json')&&
-      <FileTextView path={path} structured={kind==='json'||format==='json'}/>}
+      <FileTextView path={path} label={label} structured={kind==='json'||format==='json'}/>}
     {error&&<small role="alert">{error}</small>}
   </div>;
 }
