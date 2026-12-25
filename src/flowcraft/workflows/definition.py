@@ -345,7 +345,9 @@ class DataTransformInputs(MappedTableInputs):
         'Optional date_order maps date columns to ymd/dmy/mdy for localized numeric dates. '
         'where is an array of {column,op,value} with eq, ne, lt, lte, gt, gte, is_null or is_not_null '
         '(null checks omit value). distinct_by lists key columns to keep the first matching row. '
-        'group is {by:[column],measures:[{operation:count|sum,name,column?}]}; '
+        'group is {by:[column],measures:[{operation:count|sum|avg|max|min,name,column?}]}; '
+        'count counts rows without a column. sum, avg, max and min require a numeric column and ignore nulls; '
+        'if there are no numeric values, sum yields zero, and avg, max and min yield null. '
         'ratios is an array of {name,numerator,denominator,unit:ratio|percent} using numeric columns after grouping. '
         'Missing operands or a zero denominator yield null. sort is an array of {column,direction:asc|desc}; '
         'limit is the first 0 to 4096 rows after stable sorting. select lists output columns in order.'))

@@ -232,7 +232,10 @@ test('按需整理待交作业，只委派课程分支，核对后汇总两路�
   }
   await openWorkflow(page,filename);
   await page.getByRole('button',{name:'项目侧栏'}).click();
+  await expect(page.getByTestId('task-rows')).toContainText('匹配成功的记录');
+  await expect(page.getByTestId('task-match')).toContainText('左表每行恰好匹配一条记录');
   await page.getByRole('button',{name:'查看计划',exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText('提取 · 匹配成功的记录');
   const id=await startFromDialog(page,true);
   const panel=page.getByRole('region',{name:'运行计划需要你的决定'});
   await expect(panel.getByRole('radio',{name:/在读课程.*AI 建议/})).toBeChecked({timeout:20000});

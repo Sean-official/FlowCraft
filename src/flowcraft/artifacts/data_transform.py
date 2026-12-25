@@ -57,14 +57,14 @@ class Sort(FrozenModel):
 
 
 class Aggregate(FrozenModel):
-    operation: Literal['count', 'sum']
+    operation: Literal['count', 'sum', 'avg', 'max', 'min']
     name: Column
     column: Column | None = None
 
     @model_validator(mode='after')
     def measure(self):
-        if (self.operation == 'sum') != (self.column is not None):
-            raise ValueError('Sum needs a numeric column and count counts rows')
+        if (self.operation != 'count') != (self.column is not None):
+            raise ValueError('Numeric measures need a column and count counts rows')
         return self
 
 
@@ -195,11 +195,24 @@ def _group(rows, grouping):
             else:
                 values = [row[measure.column] for row in members if row[measure.column] is not None]
                 if any(_kind(value) != 'number' for value in values):
-                    raise ValueError('Sum requires a numeric column')
+                    raise ValueError('Numeric measures require a numeric column')
+                if not values and measure.operation != 'sum':
+                    result[measure.name] = None
+                    continue
+                numbers = [Decimal(str(value)) for value in values]
                 with localcontext() as context:
                     context.prec = 700  # Exact for all supported Excel magnitudes and row counts.
-                    total = sum((Decimal(str(value)) for value in values), Decimal(0))
-                    result[measure.name] = _decimal_number(total)
+                    if measure.operation == 'max':
+                        number = max(numbers)
+                    elif measure.operation == 'min':
+                        number = min(numbers)
+                    else:
+                        number = sum(numbers, Decimal(0))
+                        if measure.operation == 'avg':
+                            context.prec = 15  # The table interchange preserves 15 significant decimal digits.
+                            context.rounding = ROUND_HALF_EVEN
+                            number /= len(numbers)
+                    result[measure.name] = _decimal_number(number)
         yield result
 
 

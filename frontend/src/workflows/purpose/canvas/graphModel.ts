@@ -24,6 +24,7 @@ export type Port = {name: string; label: string; kind?: PurposePortKind; missing
 export type CanvasNode = Node<{
   spec: PurposeGraphNode;
   application?: string;
+  selectionLabel?: string;
   inputs: Port[];
   outputs: Port[];
   state?: string;

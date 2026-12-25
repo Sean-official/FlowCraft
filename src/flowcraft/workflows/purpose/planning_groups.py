@@ -51,7 +51,11 @@ def _decision_boundary(node):
     """Keep external effects, joins and business rules independently reviewable."""
     if not local_change_allowed(node) or node.tool in OFFICE_REGION_EDITS:
         return True
-    if node.tool in {'data.join', 'data.query', 'data.chart'} or node.inputs.get('record_mapping'):
+    if node.goal_checks or node.suggest_pause_before or node.inputs.get('record_mapping'):
+        return True
+    if node.tool in {'file.find', 'file.collect', 'file.inspect', 'text.read', 'text.edit_preview',
+                     'json.select', 'document.extract_structure', 'document.extract_text', 'archive.extract',
+                     'data.join', 'data.query', 'data.chart'}:
         return True
     if node.tool == DATA_TRANSFORM:
         raw = node.inputs.get('rules', '{}')

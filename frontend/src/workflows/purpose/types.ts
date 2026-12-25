@@ -19,7 +19,7 @@ export type BusinessGoal =
   | {kind:'filter_eq';column:string;value:string}
   | {kind:'match_once';row_id?:string}
   | {kind:'selection';path:(string|number)[]};
-export type PurposeFixedNode = {id: string; name?:string|null; goal?:string|null; goal_checks?:BusinessGoal[];
+export type PurposeFixedNode = {id: string; name?:string|null; goal?:string|null; goal_checks?:BusinessGoal[]; suggest_pause_before?:boolean;
   tool: PurposeTool; inputs: Record<string, PurposeValue>; kind?: never};
 export type PurposeComputerNode = {
   id: string;

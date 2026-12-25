@@ -141,6 +141,15 @@ def _sum_problem(columns, rules, goal, expected):
         if _sum_visible(columns, rules, matching):
             return None
         return _Problem(goal, expected, '目标合计没有保留在输出表中')
+    other_statistics = [measure for measure in measures if measure.operation in {'avg', 'max', 'min'}]
+    if other_statistics:
+        if len(measures) == 1:
+            measure = other_statistics[0]
+            label = {'avg': '平均值', 'max': '最大值', 'min': '最小值'}[measure.operation]
+            actual = f'当前计算{_label(measure.column, "目标列")}的{label}，尚未按目标列求和'
+        else:
+            actual = '现有多项汇总包含平均值、最大值或最小值等其他指标，尚未按目标列求和'
+        return _Problem(goal, expected, actual)
     if len(sums) == 1:
         (index,) = sums
         original = measures[index]
@@ -151,7 +160,7 @@ def _sum_problem(columns, rules, goal, expected):
         ):
             return _Problem(goal, expected, actual + '，请同时核对合计列的名称')
         return _Problem(goal, expected, actual, index)
-    if not sums and len(measures) == 1:
+    if not sums and len(measures) == 1 and measures[0].operation == 'count':
         return _Problem(goal, expected, '当前汇总采用行数计数', 0)
     actual = '当前没有设置汇总' if not measures else '现有多项汇总均未按目标列求和'
     return _Problem(goal, expected, actual)
@@ -237,7 +246,8 @@ def _sum_summary(output, settings, slot):
     grouping = settings['group']
     grouped = bool(grouping.get('by'))
     measure = grouping['measures'][slot]
-    if measure['name'] not in output.columns or not output.rows or grouped and settings.get('limit') is not None:
+    if (measure['operation'] not in {'count', 'sum'} or measure['name'] not in output.columns
+            or not output.rows or grouped and settings.get('limit') is not None):
         return f'输出 {len(output.rows)} 组'
     position = output.columns.index(measure['name'])
     with localcontext() as context:

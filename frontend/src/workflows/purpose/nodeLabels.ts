@@ -22,10 +22,13 @@ export function defaultOperationTitle(node: PurposeFixedNode): string {
     case 'data.transform': {
       try {
         const rules = JSON.parse(formatInputValue(node.inputs.rules) || '{}');
+        if (rules.group && rules.where?.length) return '筛选并汇总';
         if (rules.group) return '汇总数据';
         if (rules.where?.length) return '筛选数据';
+        if (rules.ratios?.length) return '计算比率';
+        if (rules.distinct_by?.length) return '去除重复记录';
         if (rules.sort?.length) return '排序数据';
-        if (Object.keys(rules).every(key => key === 'select')) return EXTRACTION_LABEL;
+        if (rules.select?.length || !Object.keys(rules).length) return EXTRACTION_LABEL;
       } catch { /* Keep an unfinished rule editable. */ }
       return '处理表格';
     }
@@ -46,6 +49,7 @@ export function purposeNodeDetail(node: PurposeGraphNode): string {
   if (node.kind === 'content') return node.instruction;
   if (node.kind === 'computer') return node.task;
   const {tool,inputs} = node;
+  if(tool==='file.find')return formatInputValue(inputs.pattern)||node.goal?.trim()||'请指定要查找的文件';
   if (String(tool) === 'data.join') {
     const left = formatInputValue(inputs.left_key), right = formatInputValue(inputs.right_key);
     const match = left && right ? (left === right ? `按「${left}」匹配` : `按「${left}」和「${right}」匹配`) : '';
@@ -65,8 +69,9 @@ export function purposeNodeLabel(graph: Pick<PurposeGraph,'nodes'>, node: Purpos
   const title = purposeNodeTitle(node);
   const similar = graph.nodes.filter(item => purposeNodeTitle(item) === title);
   if (similar.length < 2) return title;
-  const detail = purposeNodeDetail(node);
-  return detail && similar.filter(item => purposeNodeDetail(item) === detail).length === 1
+  const describe=(item:PurposeGraphNode)=>(!item.kind&&formatInputValue(item.inputs.target).split(/[\\/]/).at(-1))||purposeNodeDetail(item);
+  const detail = describe(node);
+  return detail && similar.filter(item => describe(item) === detail).length === 1
     ? title + ' · ' + detail : title + '（第 ' + (graph.nodes.indexOf(node) + 1) + ' 个节点）';
 }
 

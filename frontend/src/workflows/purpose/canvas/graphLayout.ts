@@ -5,6 +5,7 @@ import type {WorkflowEdge} from '../../types';
 import {bindingKey, getBindingError, getExecutionEdges, orderEdgeKey} from '../graph';
 import {purposeInputs, purposeOutputs} from '../operationCatalog';
 import {purposeNodeLabel, purposeNodeTitle} from '../nodeLabels';
+import {joinResultLabel} from '../nodeFacts';
 import type {PurposeBinding, PurposeGraph, PurposePortOptions} from '../types';
 import {
   type Port, type CanvasNode, type InlinePurposeGroup, type CanvasEdge, inputHandleId,
@@ -185,6 +186,7 @@ export function buildCanvasNodes(graph:PurposeGraph,edges:CanvasEdge[],selected:
       draggable:!locked&&!missing,selectable:!missing,connectable:!locked&&!missing,dragHandle:'.purpose-card-title',style:{width:cardWidth},
       data:{spec,parent,diff,locked:locked||missing,details:details?.[spec.id],state,pausedMarks:marks,problem:!missing&&problem===spec.id,
         application:spec.kind==='computer'?options?.capabilities?.find(item=>item.id===spec.capability)?.name:undefined,
+        selectionLabel:joinResultLabel(missing&&baseline?baseline:graph,spec),
         inputs:withMissingPorts([...purposeInputs(spec,options?.historical).filter(port=>port.connectable!==false &&
           (spec.kind || spec.tool!=='word.compose' || port.name!=='source' || options?.historical || spec.inputs.source ||
             edges.some(edge=>edge.target===id&&edge.data?.binding?.target.input==='source'))),

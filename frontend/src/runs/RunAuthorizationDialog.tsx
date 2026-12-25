@@ -24,7 +24,12 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
 }) {
   const id=useId();
   const dialog=useRef<HTMLDialogElement>(null);
-  const [pauseBefore,setPauseBefore]=useState<Set<string>>(()=>new Set());
+  const [pauseBefore,setPauseBefore]=useState<Set<string>>(()=>new Set(
+    plan?.workflow.schema_version===5 ? plan.checked.schedule.filter(id=>{
+      const {operation}=resolveExecutionStep(plan.workflow,plan.checked.purpose_trace,id);
+      return operation&&!operation.kind&&operation.suggest_pause_before;
+    }):[]
+  ));
   const [model,setModel]=useState(false);
   const [workspace,setWorkspace]=useState('');
   const [browser,setBrowser]=useState(false);

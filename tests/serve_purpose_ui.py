@@ -103,6 +103,24 @@ class SimulatedPurposeGateway:
                 'provider': 'test-simulation',
             }
         if 'purpose' not in request:
+            if request['instruction'] == '从测验.csv 筛选状态为有效的测验，按班级统计平均分和最高分，先让我核对汇总结果，再导出成绩汇总.csv':
+                def transform(step, rules):
+                    return {'id': step, 'tool': 'data.transform', 'inputs': {'rules': json.dumps(rules, ensure_ascii=False)}}
+
+                return {'workflow': {
+                    'schema_version': 5, 'name': '班级成绩统计', 'nodes': [
+                        {'id': 'read', 'tool': 'file.find', 'inputs': {'directory': '', 'pattern': '测验.csv'}},
+                        transform('filter', {'where': [{'column': '状态', 'op': 'eq', 'value': '有效'}]}),
+                        transform('group', {'types': {'分数': 'number'}, 'group': {'by': ['班级'], 'measures': [
+                            {'operation': 'avg', 'column': '分数', 'name': '平均分'},
+                            {'operation': 'max', 'column': '分数', 'name': '最高分'},
+                        ]}}),
+                        {'id': 'export', 'tool': 'data.export_csv', 'inputs': {'target': '成绩汇总.csv'}},
+                    ],
+                    'bindings': [binding('read', 'filter', 'source'), binding('filter', 'group', 'source'),
+                                 binding('group', 'export', 'source')],
+                    'deliverables': [{'name': '班级成绩汇总', 'source': output('export')}],
+                }}, {'provider': 'test-simulation'}
             if request['instruction'] == '只把已收到写入 receipt.txt':
                 return {'workflow': {'schema_version': 5, 'name': '收据', 'nodes': [
                     {'id': 'write', 'tool': 'text.write', 'inputs': {'body': '已收到', 'target': 'receipt.txt'}},

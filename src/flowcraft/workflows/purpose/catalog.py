@@ -24,20 +24,30 @@ _TOPICS = {
     'word': ('文档', '报告', 'docx', 'word', 'document', 'report'),
 }
 _OPERATIONS = {
-    'text.edit': ('替换', '追加', '末尾加', '改成', '换成', '编辑文件', '修改文本', '批量替换', 'append', 'replace', 'edit text'),
+    'text.edit': ('替换', '追加', '末尾加', '改成', '改为', '换成', '编辑文件', '修改文本', '修改原件', '修改原文件',
+                  '批量替换', 'append', 'replace', 'edit text'),
+    'text.edit_preview': ('修改差异', '预览差异', '先看差异', '差异清单', 'preview changes'),
     'text.write': ('写入文件', '写入文本', '新建文本', '保存为文本', '生成文本', 'write text', 'create text'),
     'media.extract_frame': ('抽帧', '取帧', '视频画面', '提取画面', '视频截图', '关键帧', 'extract frame', 'video frame', 'still image'),
-    'data.transform': ('百分比', '比率', '占比', '取前', 'percentage', 'ratio'),
-    'data.join': ('关联表格', '联表', '对账', '匹配记录', 'join tables'),
+    'data.transform': ('筛选', '保留', '排序', '升序', '降序', '统计', '分组', '汇总', '求和', '去重',
+                       '平均', '最高', '最低', '最大值', '最小值', '百分比', '比率', '占比', '取前',
+                       'filter', 'sort', 'group by', 'average', 'percentage', 'ratio'),
+    'data.join': ('关联', '联表', '对账', '匹配记录', 'join tables'),
+    'data.chart': ('绘图', '画图', '画成', '画出', '绘制', '柱状图', '条形图', '饼图', '图表', 'bar chart', 'pie chart'),
+    'json.select': ('json', '对象路径', '字段路径', '嵌套', '数组', '提取字段', 'json path'),
+    'browser.collect': ('站内搜索', '详情链接', '网页表格', '网页列表', '抓取', '网页采集', 'web table'),
+    'browser.collect_pages': ('搜索', '网页正文', '读取网页', '详情页', '页面内容', '网页内容', 'search'),
     'excel.combine': ('合并表格', '追加行', '纵向合并', 'append rows', 'stack tables'),
     'archive.pack': ('打包', '压缩成', '压缩为', '多个文件', 'pack'),
     'archive.inspect': ('独立命令', '命令核验', '命令检查', 'zipfile -t'),
     'archive.list': ('压缩包成员', '成员清单', '归档成员', 'list members'),
     'archive.extract': ('提取成员', '指定成员', '解压文件', '提取文件', 'extract member'),
     'data.export_xlsx': ('纯值', '导出xlsx', '生成xlsx', 'xlsx', 'values-only'),
+    'data.export_csv': ('导出csv', '保存为csv', '生成csv', 'csv'),
     'document.extract_text': ('提取正文', '读取正文', '提取文字', '提取文本', 'extract text'),
     'document.extract_structure': ('提取结构', '文档结构', '标题层级', 'extract structure'),
     'file.collect': ('所有资料', '多份资料', '收集文件', 'all files'),
+    'word.compose': ('撰写', '生成文档', '导出文档', 'docx'),
     'word.export_pdf': ('导出pdf', '导出为pdf', '转成pdf', '转为pdf', '生成pdf', 'export pdf', 'to pdf'),
 }
 _COMPUTER_FIELDS = ('id', 'name', 'inputs', 'outputs', 'input_format', 'output_kind', 'format', 'managed_target',
@@ -206,9 +216,19 @@ def searchable_tools(available, query=''):
         family, _, action = tool.partition('.')
         exact = _mentioned(tool, query)
         words = {family, *action.split('_'), *_TOPICS.get(family, ())}
-        score = 2 * sum(_mentioned(word, query) for word in words if len(word) > 1)
-        score += 3 * sum(_mentioned(term, query) if term.isascii() else term in compact
-                         for term in _OPERATIONS.get(tool, ()))
+        # File types and subjects help find a family. A requested operation is stronger
+        # evidence, especially when several unrelated tools handle the same format.
+        score = min(6, 2 * sum(_mentioned(word, query) for word in words if len(word) > 1))
+        intent = sum(_mentioned(term, query) if term.isascii() else term in compact
+                     for term in _OPERATIONS.get(tool, ()))
+        if tool == 'archive.extract' and '.zip' in query and re.search(r'取出|提取|解压', query):
+            intent += 1
+        if tool in {'browser.collect', 'browser.collect_pages'} and 'https://' in query:
+            intent += 1
+        if tool == 'data.transform' and re.search(r'[\u3400-\u9fff]率(?:[，。 、,]|$)', query):
+            intent += 1
+        if intent:
+            score += 6 + 2 * intent
         entry = available['tools'][tool]
         score += len(query_words & _catalog_words(_normalize(entry.get('title') or '')))
         score += min(2, len(query_words & _catalog_words(_normalize(entry.get('description') or ''))))
@@ -222,8 +242,12 @@ def _public_operation(entry):
 
 
 def _summary(entry):
-    return {key: entry[key] for key in ('title', 'description', 'outputs', 'source_content', 'output_content',
-                                         'effect', 'backend') if key in entry}
+    # Even a tool outside the eight detailed matches needs an unambiguous wiring contract.
+    summary = {key: entry[key] for key in ('title', 'description', 'outputs', 'source_content', 'output_content',
+                                           'effect', 'backend') if key in entry}
+    if ports := entry.get('inputs_from_outputs'):
+        summary['inputs_from_outputs'] = ports
+    return summary
 
 
 def _safe_app_name(name):

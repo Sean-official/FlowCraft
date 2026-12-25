@@ -151,7 +151,12 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
   const canSetOrder = !readOnly && actions.canTarget(orderTarget);
   const orderArmed = actions.armed?.type === 'order' && actions.armed.node === id;
   const app=data.application || (state&&spec.kind==='computer'?'后台应用':undefined);
-  const planned=useMemo(()=>nodeFacts(spec,app),[spec,app]);
+  const result=spec.kind==='content'&&!spec.agent?.dispatch
+    ?actions.deliverables?.find(item=>item.source.node===id)?.name:undefined;
+  const planned=useMemo(()=>{
+    const facts=nodeFacts(spec,app,data.selectionLabel);
+    return result?[{label:'产出',value:result},...facts]:facts;
+  },[spec,app,data.selectionLabel,result]);
   const receipt=state?actions.runFacts?.get(id):undefined;
   const progress=receipt?.applicationStep;
   const editable=!spec.kind&&!state&&!readOnly;

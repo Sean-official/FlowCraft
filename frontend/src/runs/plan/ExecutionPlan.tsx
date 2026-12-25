@@ -1,10 +1,10 @@
 import {businessGoalLabel} from '../../workflows/purpose/settings/GoalCheckSettings';
 import {Check, CircleAlert, LoaderCircle, Pause, X} from 'lucide-react';
 import {purposeInputs} from '../../workflows/purpose/operationCatalog';
-import {nodeFacts} from '../../workflows/purpose/nodeFacts';
+import {joinResultLabel,nodeFacts} from '../../workflows/purpose/nodeFacts';
 import {EXTRACTION_LABEL, purposeNodeDetail, purposeNodeTitle} from '../../workflows/purpose/nodeLabels';
 import type {
-  PurposeGraphNode, PurposeOperation, PurposeTrace, PurposeWorkflowSpec,
+  PurposeGraph, PurposeGraphNode, PurposeOperation, PurposeTrace, PurposeWorkflowSpec,
 } from '../../workflows/purpose/types';
 import {
   formatJsonPath, parseJsonSelection,
@@ -47,16 +47,19 @@ function stepMaterials(workflow:PurposeWorkflowSpec,owner:PurposeGraphNode|undef
     const path=value&&typeof value==='object'&&'path' in value&&typeof value.path==='string'?value.path
       : typeof value==='string'&&(port.connectable||['directory','url','filename_pattern'].includes(port.kind))?value:undefined;
     const material=linked||path;
-    return material?[linked?`来自${linked}`:`${port.label} · ${material}`]:[];
+    const label=port.kind==='filename_pattern'?'文件名':port.label;
+    return material?[linked?`来自${linked}`:`${label} · ${material}`]:[];
   });
 }
 
-function extractionParameters(operation:PurposeOperation|undefined) {
+function extractionParameters(operation:PurposeOperation|undefined,graph:PurposeGraph) {
   if(!operation||operation.kind!==undefined)return undefined;
   if(operation.tool==='data.transform'){
     return nodeFacts(operation).map(item=>item.label+' · '+(item.detail||item.value)).join('。');
   }
   if(operation.tool==='json.select'){
+    const group=joinResultLabel(graph,operation);
+    if(group)return '提取 · '+group;
     const selection=parseJsonSelection(operation.inputs.selection);
     return selection?`字段路径 · ${formatJsonPath(selection)}`:undefined;
   }
@@ -96,7 +99,8 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
       : operation ? purposeNodeDetail(operation) : '');
     const materials=operation&&!added&&!run?stepMaterials(workflow,owner,operation):[];
     const detail=materials.some(material=>material.endsWith(' · '+description)||material.endsWith('/'+description))?'':description;
-    const parameters=!added&&!swapped&&!rebound&&extractionParameters(operation);
+    const graph=owner?.kind==='purpose'&&owner.subflow?owner.subflow:workflow;
+    const parameters=!added&&!swapped&&!rebound&&extractionParameters(operation,graph);
     const authoredTarget = !added&&operation?.kind !== 'content' && operation?.inputs.target;
     const projectTarget=typeof authoredTarget==='string'&&!isManagedArtifactPath(authoredTarget)?authoredTarget:undefined;
     const target = run ? runWriteTarget(run,id)??projectTarget : projectTarget;
@@ -114,7 +118,8 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
     const dispatchDetail=dispatch
       ?[dispatchRouteLabel[dispatch.route],dispatch.reason,dispatch.choice,dispatch.confirmed?'已人工确认':''].filter(Boolean).join(' · ')
       :operation?.kind==='content'&&operation.agent?.dispatch?'本地优先，按需委派':undefined;
-    return {id,label,detail,status,checks,target,materials,parameters,dispatchDetail,parent:owner?.kind==='purpose'?purposeNodeTitle(owner):null};
+    const review=operation&&!operation.kind&&operation.suggest_pause_before;
+    return {id,label,detail,status,checks,target,materials,parameters,dispatchDetail,review,parent:owner?.kind==='purpose'?purposeNodeTitle(owner):null};
   });
   const completed = steps.filter(step => isCompletedNodeStatus(step.status)).length;
   const remainingStops=run&&!['SUCCEEDED','CANCELLED','REJECTED','BUDGET_EXCEEDED','CONFLICT'].includes(run.status)?run.pause_before:undefined;
@@ -123,7 +128,7 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
     <header><h3>{title}</h3><span>{run ? completed + '/' : ''}{steps.length} 步</span></header>
     {!run && <p>材料就绪的分支可能先执行。需要你决定时，系统会暂停并保留进度。</p>}
     <ol>
-      {steps.map(({id,label,detail,parent,checks,target,materials,parameters,dispatchDetail,status}, index) => {
+      {steps.map(({id,label,detail,parent,checks,target,materials,parameters,dispatchDetail,review,status}, index) => {
         const current = ['RUNNING', 'PAUSED', 'NEEDS_REVIEW', 'UNKNOWN', 'WAITING_APPROVAL', 'INTERRUPTED'].includes(status);
         const duplicate=steps.some(step=>step.id!==id&&step.label===label&&step.parent===parent);
         const stepName=[parent,duplicate?`第 ${index+1} 步`:null,label].filter(Boolean).join(' · ');
@@ -141,7 +146,8 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
             {!run && checks.map((check,i) => <small key={i}>核验 · {check}</small>)}
             {breakpoints&&<label className="plan-breakpoint">
               <input type="checkbox" checked={breakpoints.selected.has(id)} aria-label={`执行此步前暂停 · ${stepName}`}
-                onChange={event => breakpoints.onChange(id,event.target.checked)}/>执行此步前暂停
+                onChange={event => breakpoints.onChange(id,event.target.checked)}/>
+              {review?'执行此步前暂停，供你核对结果':'执行此步前暂停'}
             </label>}
             {remainingStops?.includes(id)&&!isCompletedNodeStatus(status)&&<small className="planned-breakpoint">
               <Pause size={12} aria-hidden="true"/>执行此步前暂停

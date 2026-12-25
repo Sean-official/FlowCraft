@@ -26,6 +26,7 @@ _FILE = re.compile(
 _QUOTED = re.compile(r'`[^`\n]+`|“[^”\n]+”|「[^」\n]+」|《[^》\n]+》|"[^"\n]+"|\'[^\'\n]+\'')
 _INTRO = re.compile(r'\s*(?:(?:以下|下列|[一二两三四五六七八九十\d]+\s*份)?'
                     r'(?:交付物|文件|结果|成果)(?=\s|[:：`“「《"\']))?\s*[:：]?')
+_CLASSIFIER = re.compile(r'\s*(?:一|1)\s*(?:份|张|个)\s*')
 _JOIN = re.compile(r'\s*(?:(?:[,，、]\s*)?(?:以及|并且|和|与|及|\band\b)|[,，、]|'
                    r'\n(?=\s*(?:[-*]|\d+[.)])\s))', re.I)
 _OPTIONAL = re.compile(r'不要|不必|不用|无需|不需|不(?:再|得)|可选|可以|如果|如需|仅当|只有|'
@@ -61,6 +62,10 @@ def named_outputs(instruction: str) -> tuple[NamedOutput, ...]:
                 or (_SOURCE.search(leading) and not re.search(r'(?:并|再|后)\s*$', leading))):
             continue
         index = _INTRO.match(instruction, cue.end()).end()
+        # Preserve quoted names, explicit save paths and names like "一份.csv".
+        if cue[0] in {'生成', '创建', '产出', '导出', '输出', '交付'}:
+            if (unit := _CLASSIFIER.match(instruction, index)) and _FILE.match(instruction, unit.end()):
+                index = unit.end()
         names = []
         while match := _FILE.match(instruction, index):
             value = next(value for value in match.groups() if value is not None)

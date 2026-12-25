@@ -1,7 +1,7 @@
 import {formatInputValue, purposeNodeDetail, purposeNodeTitle} from './nodeLabels';
 import {parseJsonSelection, parseTableProjection, validProjectionColumn} from './extractionRules';
 import {describeTableFilter, readTableFilters, readTableLimit, readTableSorts, sortDirections,type TableFilter} from './tableRowRules';
-import type {PurposeGraphNode, PurposeValue} from './types';
+import type {PurposeGraph, PurposeGraphNode, PurposeValue} from './types';
 
 export type NodeFact={label:string;value:string;detail?:string;applicationStep?:{phase?:string;readback?:boolean};
   dispatch?:{route:'local'|'agent'|'human';label:string}};
@@ -35,15 +35,23 @@ function tableFacts(raw:PurposeValue|undefined):NodeFact[]{
       detail:formulas.map(item=>item?.name+' = '+item?.value).join('，')});
   }else if(ratios!=null&&!Array.isArray(ratios))return [advanced];
   if(group){
-    if(!record(group)||!Array.isArray(group.by)||!group.by.length||!group.by.every(validProjectionColumn)||
-      !Array.isArray(group.measures)||!group.measures.length)return [advanced];
+    if(!record(group)||!Array.isArray(group.measures)||!group.measures.length)return [advanced];
+    const keys=group.by===undefined?[]:group.by;
+    if(!Array.isArray(keys)||!keys.every(validProjectionColumn))return [advanced];
     const metrics=group.measures.map(metric=>{
       if(!record(metric)||!validProjectionColumn(metric.name))return '';
       if(metric.operation==='count')return '统计条数';
-      return metric.operation==='sum'&&validProjectionColumn(metric.column)?metric.column+'求和':'';
+      if(!validProjectionColumn(metric.column))return '';
+      switch(metric.operation){
+        case 'sum':return metric.column+'求和';
+        case 'avg':return metric.column+'平均值';
+        case 'max':return metric.column+'最大值';
+        case 'min':return metric.column+'最小值';
+        default:return '';
+      }
     });
     if(metrics.some(item=>!item))return [advanced];
-    facts.push({label:'汇总',value:'按'+group.by.join('、')+' · '+metrics.join('、')});
+    facts.push({label:'汇总',value:(keys.length?'按'+keys.join('、'):'全部记录')+' · '+metrics.join('、')});
   }
   if(unique!=null){
     if(!Array.isArray(unique)||!unique.length||!unique.every(validProjectionColumn))return [advanced];
@@ -77,7 +85,24 @@ export function publicSite(url:PurposeValue|undefined){
   }catch{return '';}
 }
 
-export function nodeFacts(node:PurposeGraphNode,application?:string):NodeFact[]{
+// Translate only the built-in join result. An uploaded JSON file can have
+// an unrelated field with the very same name.
+export function joinResultLabel(graph:PurposeGraph,node:PurposeGraphNode){
+  if(node.kind||node.tool!=='json.select')return;
+  const path=parseJsonSelection(node.inputs.selection);
+  if(path?.length!==1)return;
+  const source=graph.bindings.find(link=>link.target.node===node.id&&link.target.input==='source')?.source;
+  const producer=source&&graph.nodes.find(item=>item.id===source.node);
+  if(!producer||producer.kind||String(producer.tool)!=='data.join')return;
+  switch(path[0]){
+    case 'joined':return '匹配成功的记录';
+    case 'unmatched_left':return '左表未匹配的记录';
+    case 'unmatched_right':return '右表未匹配的记录';
+    case 'audit':return '关联核对结果';
+  }
+}
+
+export function nodeFacts(node:PurposeGraphNode,application?:string,selectionLabel?:string):NodeFact[]{
   const title=purposeNodeTitle(node);
   if(node.kind==='purpose'){
     const facts:NodeFact[]=[];
@@ -102,7 +127,12 @@ export function nodeFacts(node:PurposeGraphNode,application?:string):NodeFact[]{
   const file=visibleFilename(inputs.target);
   const target=file?[{label:'保存至',value:file}]:[];
   if(tool==='data.transform')return tableFacts(inputs.rules);
+  if(tool==='file.find'){
+    const pattern=text(inputs.pattern),directory=text(inputs.directory);
+    return [{label:'文件',value:pattern||'请选择文件',detail:directory?directory+'/'+pattern:undefined}];
+  }
   if(tool==='json.select'){
+    if(selectionLabel)return [{label:'提取',value:selectionLabel}];
     const parts=parseJsonSelection(inputs.selection);
     const field=parts?.map(part=>typeof part==='number'?'第 '+(part+1)+' 项':part||'未命名字段').join(' › ');
     return [{label:'提取',value:field||(parts?'整份数据':'请指定要提取的信息')}];
@@ -129,7 +159,13 @@ export function nodeFacts(node:PurposeGraphNode,application?:string):NodeFact[]{
     return [{label,value:category&&metric?'按'+category+'对比'+metric:text(inputs.title)||'请设置分类和数值'},...target];
   }
   const detail=purposeNodeDetail(node);
-  if(String(tool)==='data.join')return [{label:'关联',value:detail},...target];
+  if(String(tool)==='data.join'){
+    const left=text(inputs.left_key),right=text(inputs.right_key);
+    const keys=left&&right?(left===right?'按「'+left+'」匹配':left+' ↔ '+right):detail;
+    const checks=node.goal_checks?.some(check=>check.kind==='match_once')
+      ?[{label:'核对',value:'左表每行恰好匹配一条记录'}]:[];
+    return [{label:'关联',value:keys,detail},...checks,...target];
+  }
   if(target.length)return target;
   if(!detail||detail===title||detail.includes('.flowcraft-artifacts'))return [];
   return [{label:'内容',value:detail}];

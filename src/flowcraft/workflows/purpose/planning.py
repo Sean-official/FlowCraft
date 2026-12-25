@@ -176,6 +176,11 @@ def purpose_operations(computer=()):
 
 
 _EXECUTION_NODE_FORMAT = """固定操作和 AI 内容处理见 available，现场后台界面能力见 availability.computer。
+每个可独立改变业务含义的决定单独成步。读取、提取、筛选、关联、汇总、交付分别可调；只需一次的操作不拆成逐项、逐列或逐次点击。
+先筛选再汇总时用两个 data.transform，分别填写 where 和 group。一个筛选里的多个条件、同一分组里的多个指标放在一起。排序和取前几行一起设置，属于汇总表的展示顺序时可并入汇总。
+同一份数据只取得、处理一次，再从共同结果分支。不同排名分别排序。每个分支有自己的交付，或与下一步明确连接。
+只有需要理解材料含义时才委派 AI。已给出规则的计算、列选择和匹配核验用原生工具，避免再交给模型重算或转述。
+goal 留空或用一句话说明这一节点的业务目的。goal 是说明文字，不能执行检查、停点、授权或分支。需要人核对时让被核对的中间结果独立可见。
 工具目录中 local_visual 表示该登记允许任务脚本在本机从真实窗口画面定位界面，visual 表示逐帧模型路线。
 已登记的 screenshot_only 视觉能力可在自绘窗口直接依据截图选点，可用于没有可访问控件的画布。规划只需描述业务目标、输入和交付物。
 普通文件读写、批量修改、格式转换和正文生成优先使用目录中已登记的文件工具、命令行适配器或应用接口。不要通过界面逐段键入文档正文，也不要编造 Shell 命令。
@@ -187,7 +192,10 @@ _EXECUTION_NODE_FORMAT = """固定操作和 AI 内容处理见 available，现�
 固定操作的所有参数值都是字符串。JSON 参数用 JSON 字符串，数字参数用数字字符串。
 对用户已明确给出的项目文件，用 file.find 的 directory（项目相对父目录）和 pattern（文件名）定位，
 只给出文件名时，directory 填空字符串 "" 表示已选项目根目录，pattern 填原文件名。子目录须来自用户给出的相对路径。
-将查找步骤的 path 绑定到需要该文件的步骤。文件引用参数由绑定提供。
+将查找步骤的 path 直接绑定到消费者。文本文件可直连内容节点的 text 材料，避免重复读取。需要 text.read 时接到 path 端口。用 word.compose 生成文档要填 title，正文可绑定 text。
+json.select 的 selection 填 JSON 数组字符串，一次写完整路径，例如 ["目录","记录"]。data.transform 的 rules 填 JSON 对象字符串。
+表格按组统计用 {"group":{"by":["分组列"],"measures":[{"operation":"sum","column":"数值列","name":"合计"}]}}。操作仅 count、sum、avg、max、min。count 不写 column，其他指标须提供 column。CSV 数值计算先在 rules.types 标为 number。select 在所有计算之后生效，须保留下游所用列。
+表格步骤输出的 JSON 包含 columns 和 records，可直连下一步，无需 record_mapping。data.join 结果的匹配表用 json.select 的 selection 填 ["joined"]，未匹配表为 unmatched_left、unmatched_right。若要求每份记录恰好匹配一条，将受核对的表接到 source，另一表接到 second_source。
 固定操作的 literal_parameters 列出必填值、默认值和取值限制。每条 parameter_rules 都必须满足；
 any_of 中至少满足一个选项，同一选项中的条件须同时满足。只为 inputs_from_outputs 列出的固定操作输入建立上游绑定。
 使用某类上游材料时，还须满足对应类型的 source_parameter_rules。
@@ -263,17 +271,14 @@ output_map 和 evidence 的每项形如 {"name":"目的卡输出名或完成条�
 
 _DRAFT_PROMPT = f"""为 FlowCraft 草拟可编辑的 v{AUTHORED_WORKFLOW_VERSION} 工作流，返回 JSON 对象 {{"workflow":完整工作流}}。
 workflow 形如 {{"schema_version":{AUTHORED_WORKFLOW_VERSION},"name":"名称","nodes":[],"bindings":[],"order":[],"deliverables":[]}}。
-顶层按用户可以验收、审阅、单独复用或交给下一项工作的结果分工。卡名写清业务对象和要完成的事。
-让用户能在画布上分别调整读取文件、提取信息、处理数据和导出结果。每项独立操作保留为可连线的节点。
-只服务于同一份结果的步骤可以归入同一张目的卡，业务目标用作分组名称。各步骤的输入、字段、处理规则和输出格式用实际能力参数表达。
-分组粒度由核验点决定。共享材料、关联或汇总规则、外部操作和需要确认的写入保留独立边界。只被下一步使用的本地准备工作可以收进同一张卡。
+优先生成可直接连线的操作节点，固定操作的 name 填 null，标题由工作台根据工具与参数显示。卡名用于业务分组，文件名、列名、格式和匹配键放在参数里。
+顶层能单独看到材料来源、提取、会改变结果的规则、共享分支、外部操作、需核对的结果和交付。一个文件可以有多个独立操作，只有无须单独调整或检查的内部准备动作才合并展示。
 材料结构尚未核实时，不臆造字段映射或多条备用分支。用任务已给出的列名表达处理规则，实际字段有歧义时由运行时核验并请用户选择。
 用 data.transform 的 rules.select 保留表格字段，用 json.select 提取指定路径的对象或数组。按所需格式选择兼容的导出工具。
 已直接绑定到处理步骤的文件无需为显示而重复读取。端口 label 用用户能辨认的材料或结果名称，内部编号只用于绑定。
-例如汇总台账并提取另一份交接文档，可分别用“汇总台账”和“提取交接要点”两张卡，各自映射实际交付。
 需要先看差异再决定是否修改原件时，“生成差异清单”和“修改原件”应分开；共享材料保留可见的交接端口。
 用户要求单独检查某个中间结果时，为这一步保留顶层节点并在 goal 或目的卡的完成条件里说明检查目标。
-由一个工具即可完成的一项工作直接用执行节点。卡内固定步骤直接执行，分卡本身不需要添加内容模型或界面操作。多个内部动作共同负责一个结果时，
+一个工具能完成的工作只用一个执行节点。只有需要组合内部准备动作时，
 在顶层使用 kind 为 purpose 的业务节点，填写 name、purpose、具名 inputs 和 outputs、completion 和实际可执行的 subflow。
 subflow 用 nodes、bindings、order 描述内部步骤，用 input_map 把业务端口连到内部步骤，
 用 output_map 和 evidence 将每个结果和完成要求映射到实际步骤输出。顶层连线只引用业务节点对外声明的输出名。
@@ -288,6 +293,7 @@ subflow 用 nodes、bindings、order 描述内部步骤，用 input_map 把业�
 在生产该文件的步骤填写工作区相对 target。只给文件名时使用项目根下该名称，交付物 name 仅用于显示。
 required_outputs 列出任务中已明确点名的文件。publication 为 true 时必须填写对应 target。
 用户明确点名多份输出时，为每份文件保留单独的生产者和交付声明。保留用于完成条件的核验步骤及其证据来源。
+已有后续使用者的中间表、核对记录和分析草稿可在步骤结果中查看。仅在用户要求另行交付时，才把这些中间结果列入 deliverables。
 每个步骤都应服务于已声明的交付、完成条件或经数据绑定或顺序关联的操作。依赖目录中缺失的后端时说明缺口。
 交付物形如 {{"name":"交付名称","source":{{"node":"节点ID","output":"输出名"}}}}。
 你没有读取文件、执行、派发应用或授予权限的能力。"""
@@ -874,7 +880,7 @@ def _request_candidate(gateway, task, available, *, expansion, record, catalog_c
     }
     system = (_EXPANSION_PROMPT if expansion else _DRAFT_PROMPT) + _BLOCKER_PROMPT
     system += '\n独立核验要求由宿主按操作者的明确要求附加。只生成响应格式列出的计划字段。'
-    template = 'purpose_expansion_v3' if expansion else 'purpose_draft_v4'
+    template = 'purpose_expansion_v4' if expansion else 'purpose_draft_v5'
     if restrictions := available.get('restrictions'):
         capabilities['restrictions'] = restrictions
         system += ('\n仅当任务必须使用 availability.restrictions 中已禁用的能力时，返回空方案并将 '
@@ -918,6 +924,7 @@ def suggest_purpose_steps(gateway, workflow: PurposeWorkflowSpec, card: PurposeN
     if current:
         for step in current['nodes']:
             step.pop('goal_checks', None)
+            step.pop('suggest_pause_before', None)
             if step.get('kind') == 'content':
                 if step.get('agent'):
                     step['agent'].pop('dispatch', None)

@@ -89,6 +89,9 @@ class FixedNodeSpec(NodeSpec):
     id: NodeName
     name: StrictStr | None = Field(default=None, max_length=120, exclude_if=lambda value: not value)
     goal: StrictStr | None = Field(default=None, max_length=4000, exclude_if=lambda value: not value)
+    # A visible, editable preset in the run dialog. Only the run's submitted
+    # pause_before list is authoritative, and no approval is granted here.
+    suggest_pause_before: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     goal_checks: tuple[GoalCheck, ...] = Field(default=(), max_length=2, exclude_if=lambda value: not value)
     inputs: FrozenMap[NodeName, AuthoredValue] = Field(default_factory=lambda: MappingProxyType({}))
 

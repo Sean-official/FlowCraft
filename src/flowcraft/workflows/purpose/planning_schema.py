@@ -1,6 +1,7 @@
 """Project the v5 authoring contract into the planner's closed response format."""
 from typing import get_args
 
+from flowcraft.artifacts.json_selection import parse_selection
 from flowcraft.workflows.definition import ContentKind
 from flowcraft.workflows.purpose.definition import AUTHORED_WORKFLOW_VERSION, PurposeWorkflowSpec
 
@@ -60,6 +61,11 @@ def planning_response_schema(available, *, expansion):
         # Business requirements are attached by the host from the operator's
         # instructions. The planner must never invent or modify them.
         fields.pop('goal_checks', None)
+        fields.pop('suggest_pause_before', None)
+        if not expansion:
+            # New operations use the same reusable titles as the node library.
+            # A later edit or a regenerated card may carry an operator's name.
+            fields['name'] = {'type': 'null'}
         fields['tool'] = {'type': 'string', 'enum': sorted(tools)}
         fields['inputs'] = _named_values({**identifier, **({'enum': names} if names else {})}, text)
         options.append(_object(fields))
@@ -191,12 +197,26 @@ def _decode_graph(graph, location, *, subflow):
             path = (*location, 'nodes', index)
             if 'goal_checks' in node:
                 raise PlanningResponseInvalid((*path, 'goal_checks'))
+            if 'suggest_pause_before' in node:
+                raise PlanningResponseInvalid((*path, 'suggest_pause_before'))
             if isinstance(node.get('agent'), dict) and 'dispatch' in node['agent']:
                 raise PlanningResponseInvalid((*path, 'agent', 'dispatch'))
             _read_mapping(node, 'inputs', path)
-            # Root-relative lookup has one canonical representation in saved graphs.
-            # An exact "." spelling is equivalent to the empty project-relative directory.
             inputs = node.get('inputs')
+            # The shared wire vocabulary also contains the Word tool's "selector".
+            # Only normalize an unambiguous literal JSON path. Do not interpret
+            # query expressions, object selectors or two conflicting parameters.
+            if node.get('tool') == 'json.select' and isinstance(inputs, dict) and 'selector' in inputs:
+                path_value = inputs['selector']
+                if 'selection' in inputs or not isinstance(path_value, str) or len(path_value) > 4096:
+                    raise PlanningResponseInvalid((*path, 'inputs', 'selection'))
+                try:
+                    parse_selection(path_value)
+                except ValueError:
+                    raise PlanningResponseInvalid((*path, 'inputs', 'selection')) from None
+                node['inputs'] = {**inputs, 'selection': path_value}
+                del node['inputs']['selector']
+            # An exact "." spelling is equivalent to the empty project-relative directory.
             if (node.get('tool') in ('file.find', 'file.collect') and isinstance(inputs, dict)
                     and inputs.get('directory') in ('.', './', '.\\')):
                 node['inputs'] = {**inputs, 'directory': ''}

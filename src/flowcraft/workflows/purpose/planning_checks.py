@@ -54,6 +54,16 @@ _MATCH_ONCE = re.compile(
     r'(?:在右表(?:中)?\s*)?匹配(?:到)?\s*(?:一|1)(?:条|行|个|项|笔|份|门)'
     r'(?:[^\s]{0,24})?' + _END
 )
+# A file name can disambiguate an otherwise open-ended noun. Do not infer
+# the predicate from the model's proposed value, output label or step title.
+_NAMED_FILTER = re.compile(
+    r'从\s*(?P<name>[\w-]{1,48})\.(?:csv|xlsx)\s*(?:中|里)\s*'
+    r'(?P<filter>(?:只保留|仅保留|筛选出|筛选).+?)的(?P=name)$', re.I
+)
+_NAMED_MATCH = re.compile(
+    r'^(?:要求|请|确保|保证)?每(?:一)?(?:份|条|行|个|项|笔)(?P<name>[\w-]{1,32}?)'
+    r'(?:都)?(?:必须且只能|恰好|正好|只)匹配(?:到)?(?:一|1)(?:条|行|个|项|笔|份|门)[\w-]{0,24}$'
+)
 _GOAL_TEXT = TypeAdapter(GoalText)
 _BARE_ACTION = re.compile(
     r'和|与|及|然后|随后|并且|并(?:按|对|将|导出|生成|输出|保存|处理|汇总|筛选)|'
@@ -128,7 +138,9 @@ def explicit_goal_checks(text):
                     continue
                 if column := _text(match['column']):
                     add({'kind': 'sum', 'column': column})
-        for match in _FILTER.finditer(clause):
+        subject = _NAMED_FILTER.fullmatch(clause)
+        filter_clause = subject['filter'] + '的行' if subject else clause
+        for match in _FILTER.finditer(filter_clause):
             column, value = _text(match['column']), _filter_value(match['value'])
             if (
                 column is not None
@@ -169,7 +181,67 @@ def _has_structure(step, kind):
     return bool(rules.group if kind == 'sum' else rules.where)
 
 
-def _bind_requirements(graph, checks):
+def _named_left_match(graph, instruction):
+    """Require a unique left input with the exact name used in the operator's request."""
+    names = [match['name'] for clause in _clauses(instruction) if (match := _NAMED_MATCH.fullmatch(clause))]
+    if len(names) != 1 or _UNCERTAIN.search(instruction) or _ALTERNATIVE.search(instruction):
+        return False
+    joins = [(owner, step) for owner, step in _steps(graph) if step.tool == 'data.join']
+    if len(joins) != 1:
+        return False
+    owner, join = joins[0]
+    scope = graph if owner is None else next(node.subflow for node in graph.nodes if node.id == owner)
+    steps = {step.id: step for step in scope.nodes if isinstance(step, FixedNodeSpec)}
+    bindings = {(b.target.node, b.target.input): b.source.node for b in scope.bindings}
+
+    def source_name(port):
+        source = steps.get(bindings.get((join.id, port)))
+        visited = set()
+        while source and source.tool == 'data.transform' and source.id not in visited:
+            visited.add(source.id)
+            try:
+                rules = parse_table_rules(source.inputs.get('rules', '{}'))
+            except (Denied, TypeError):
+                return None
+            if rules.group or rules.distinct_by or rules.limit is not None:
+                return None
+            source = steps.get(bindings.get((source.id, 'source')))
+        if source and source.tool == 'file.find':
+            pattern = source.inputs.get('pattern')
+            if isinstance(pattern, str) and pattern in instruction and re.fullmatch(r'[\w-]+\.(?:csv|xlsx)', pattern, re.I):
+                return pattern.rsplit('.', 1)[0]
+        return None
+
+    left, right = source_name('source'), source_name('second_source')
+    return left == names[0] and right is not None and right != left
+
+
+_REVIEW_THEN = re.compile(
+    r'(?:给我|让我|由我|等我|人工|手动|本人|我先|我来)\s*(?:单独|先|再次)?(?:核对|检查|确认|审核|审阅|复核|看一眼)'
+    r'[^。！？\n]{0,28}?(?:再|才|之后|然后|随后|后)\s*(?P<action>导出|修改|替换|更新|写回|覆盖)'
+)
+_EXPORT_STEPS = frozenset({'data.export_csv', 'data.export_xlsx', 'word.compose', 'word.export_pdf'})
+_EDIT_STEPS = frozenset({'text.edit', 'docx.update_text', 'xlsx.update_cells'})
+
+
+def _review_target(graph, instruction):
+    """Preset one stop only when the operator names a human review and a unique following action."""
+    text = _outside_literals(instruction)
+    matches = list(_REVIEW_THEN.finditer(text))
+    if len(matches) != 1 or _UNCERTAIN.search(text) or _ALTERNATIVE.search(text):
+        return None
+    tools = _EXPORT_STEPS if matches[0]['action'] == '导出' else _EDIT_STEPS
+    candidates = [(owner, node.id) for owner, node in _steps(graph) if node.tool in tools]
+    if len(candidates) != 1:
+        return None
+    owner, step = candidates[0]
+    scope = graph if owner is None else next(node.subflow for node in graph.nodes if node.id == owner)
+    if any(binding.target.node == step for binding in scope.bindings) or any(edge.target == step for edge in scope.order):
+        return owner, step
+    return None
+
+
+def _bind_requirements(graph, checks, review=None):
     assignments = {}
     steps = tuple(_steps(graph))
     for check in checks:
@@ -183,6 +255,8 @@ def _bind_requirements(graph, checks):
         assignments.setdefault((owner, step.id), []).append(check)
 
     def bind(step, owner):
+        if (owner, step.id) == review:
+            step = step.model_copy(update={'suggest_pause_before': True})
         additions = assignments.get((owner, step.id))
         if not additions:
             return step
@@ -214,7 +288,10 @@ def _bind_requirements(graph, checks):
 
 def bind_explicit_goal_checks(graph, instruction):
     checks = explicit_goal_checks(instruction)
-    return _bind_requirements(graph, checks) if checks else graph
+    if not any(c['kind'] == 'match_once' for c in checks) and _named_left_match(graph, instruction):
+        checks = (*checks, {'kind': 'match_once'})
+    review = _review_target(graph, instruction)
+    return _bind_requirements(graph, checks, review) if checks or review else graph
 
 
 def preserve_goal_checks(previous, proposal):
@@ -222,7 +299,7 @@ def preserve_goal_checks(previous, proposal):
     if previous is None:
         return proposal
     checks = {step.id: step for step in previous.nodes
-              if (isinstance(step, FixedNodeSpec) and step.goal_checks)
+                if (isinstance(step, FixedNodeSpec) and (step.goal_checks or step.suggest_pause_before))
               or (isinstance(step, ContentNodeSpec) and step.agent and step.agent.dispatch)}
     if not checks:
         return proposal
@@ -242,9 +319,8 @@ def preserve_goal_checks(previous, proposal):
                 raise PurposeWorkflowInvalid(
                     'GOAL_CHECK_CONFLICT', '已有业务要求不能由 AI 建议删除。', ('subflow', 'nodes')
                 )
-            data = step.model_dump(mode='json')
-            data['goal_checks'] = original.model_dump(mode='json')['goal_checks']
-            step = FixedNodeSpec.model_validate(data)
+            step = step.model_copy(update={'goal_checks': original.goal_checks,
+                                           'suggest_pause_before': original.suggest_pause_before})
         nodes.append(step)
     if checks:
         raise PurposeWorkflowInvalid('GOAL_CHECK_CONFLICT', '已有业务要求的步骤必须保留。', ('subflow', 'nodes'))
