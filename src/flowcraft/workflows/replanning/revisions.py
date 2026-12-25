@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from flowcraft.artifacts.data_transform import DATA_TOOLS, DATA_TRANSFORM
 from flowcraft.artifacts.json_selection import JSON_SELECT
 from flowcraft.execution.file_policy import Conflict
-from flowcraft.workflows.definition import (FIXED_FILE_KINDS, TOOLS, EdgeSpec, NodeSpec, OutputRef,
+from flowcraft.workflows.definition import (CONTENT_PROCESS, FIXED_FILE_KINDS, TOOLS, EdgeSpec, NodeSpec, OutputRef,
                                          RevisedExecutionSpec, ValidatedWorkflow, WorkflowInvalid, resolve_inputs)
 from flowcraft.workflows.replanning.table_routes import (TABLE_TOOL_ALTERNATIVES, TableRouteDecision,
                                                        can_replace_table_tool, propose_table_route)
@@ -15,6 +15,7 @@ from flowcraft.workflows.replanning.column_routes import COLUMN_BINDING, COLUMN_
 from flowcraft.workflows.replanning.chart_routes import BAR_CHART, CHART_FAILURES, as_bar_chart, trial_bar_chart
 from flowcraft.workflows.replanning.scope import downstream, local_change_allowed, repair_scope
 from flowcraft.workflows.replanning import pagination
+from flowcraft.workflows.nodes import material_dispatch
 
 
 LEGACY_STRATEGY = 'native-evidence-v1'
@@ -28,7 +29,7 @@ def supports_columns(manifest):
 
 
 def repairable_failure(manifest, code):
-    return (code in {'DATA_INPUT_INVALID', 'PUBLIC_WEB_COVERAGE'}
+    return (code in {'DATA_INPUT_INVALID', 'PUBLIC_WEB_COVERAGE', material_dispatch.CHOICE_REQUIRED}
             or supports_columns(manifest) and code in COLUMN_FAILURES
             or manifest.get('adaptive_planning') == STRATEGY and code in CHART_FAILURES)
 
@@ -161,6 +162,13 @@ def apply_route(spec, row):
         raise Conflict('The saved revision has an invalid step') from None
     if row['added_steps'] != ([prerequisite.id] if prerequisite else []):
         raise Conflict('The saved revision has an inconsistent list of inserted steps')
+    if row['method'] == material_dispatch.METHOD:
+        original = next((node for node in spec.nodes if node.id == row['node_id']), None)
+        if (replacement != original or replacement.tool != CONTENT_PROCESS or prerequisite is not None
+                or not (replacement.inputs.get('agent') or {}).get('dispatch')
+                or not row.get('selected') or not row.get('evidence_sha256')):
+            raise Conflict('A dispatch decision must preserve the original step and its authority')
+        return spec
     column_change = (row.get('requested_column'), row.get('selected')) if row['method'] == COLUMN_BINDING else None
     if row['method'] == BAR_CHART and row.get('selected') != 'bar':
         raise Conflict('Missing confirmation of the chart type')
@@ -238,7 +246,7 @@ def summarize_history(history):
 
 def accepts_choice(decision, choice):
     return isinstance(choice, str) and (choice in (decision.get('options') or ())
-            or decision.get('kind') in ('browser_archive', 'browser_page', 'chart_type')
+            or decision.get('kind') in ('browser_archive', 'browser_page', 'chart_type', material_dispatch.METHOD)
             and choice == decision.get('decline_option'))
 
 
@@ -400,6 +408,31 @@ def _chart_revision(spec, original, source, args, policy, control, manifest, sna
                             evidence_sha256=args['expected_sha256'], choice=choice)
 
 
+def _dispatch_revision(validated, policy, control, manifest, snapshot, step, history, decision, choice):
+    # Confirm a binding, not a replacement tool. Keep the executable and grant identical.
+    nodes = {node.id: node for node in validated.spec.nodes}
+    original = nodes[step]
+    inputs = validated.inputs[step]
+    if (getattr(original, 'tool', None) != CONTENT_PROCESS or not inputs.agent or not inputs.agent.dispatch
+            or step in active_routes(history)):
+        raise Conflict('This step has no open dispatch choice')
+    args = resolve_inputs(inputs, snapshot.values['outputs'], nodes=nodes)
+    plan = material_dispatch.inspect_material(policy, args, control.check)
+    offer = material_dispatch.review_offer(control, step, plan, inputs.agent.dispatch)
+    if choice is None:
+        return offer
+    if not decision or any(decision.get(key) != value for key, value in offer.items()):
+        raise Conflict('The material or its suggested binding changed')
+    if choice == material_dispatch.DECLINE:
+        return DeclinedRepair(step, material_dispatch.METHOD)
+    if choice not in offer['options']:
+        raise Conflict('The chosen binding is outside the reviewed options')
+    label = offer['option_labels'][choice]
+    return _commit_revision(control, manifest, history, snapshot, validated, validated.spec.digest, original, None,
+                            method=material_dispatch.METHOD, reason=f'经确认，本次使用「{label}」处理材料。',
+                            evidence_sha256=plan.source['sha256'], choice=choice)
+
+
 def resolve_plan_change(validated, policy, control, manifest, snapshot, failure, history, validate, *, decision=None, choice=None):
     """Run only between actions, after the caller checks the run's side-effect ledgers."""
     if not failure or len(snapshot.next) != 1:
@@ -408,6 +441,8 @@ def resolve_plan_change(validated, policy, control, manifest, snapshot, failure,
     verify_revision_boundary(validated.spec, snapshot, step)
     if failure.get('node_id', step) != step:
         return None
+    if failure['code'] == material_dispatch.CHOICE_REQUIRED:
+        return _dispatch_revision(validated, policy, control, manifest, snapshot, step, history, decision, choice)
     if failure['code'] == 'PUBLIC_WEB_COVERAGE':
         page = _browser_page_revision(validated, control, manifest, snapshot, step, history, validate,
                                       decision=decision, choice=choice)

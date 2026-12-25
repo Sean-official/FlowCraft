@@ -37,6 +37,8 @@ from flowcraft.workflows.replanning import revisions
 from flowcraft.workflows.purpose.execution_plan import prepare_purpose, purpose_manifest, purpose_progress, restore_computer_tasks, run_deliverables
 from flowcraft.workflows.purpose.task_progress import freeze_requirements, task_progress
 from flowcraft.workflows.purpose.goal_review import review_step
+from flowcraft.workflows.nodes.content import optional_content_authorization
+from flowcraft.workflows.nodes import material_dispatch
 
 
 class RunState(TypedDict):
@@ -147,6 +149,13 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
                                      or current_id in row.get('invalidated_steps', ())), None)
                     runtime.action(f'revision:{revision}:{current_id}' if revision else current_id)
                     arguments = resolve_inputs(inputs, state['outputs'], nodes=nodes)
+                    on_demand = node.tool == CONTENT_PROCESS and inputs.agent and inputs.agent.dispatch
+                    if on_demand:
+                        approved = next((row for row in (manifest or {}).get('plan_revisions', ())
+                                         if row['node_id'] == current_id and row['method'] == material_dispatch.METHOD
+                                         and not row.get('superseded')), None)
+                        if approved:
+                            arguments['dispatch_confirmation'] = approved
                     verified = set()
                     for key, value in inputs:
                         if not isinstance(value, OutputRef):
@@ -182,7 +191,7 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
                             if reuse_key is not None:
                                 cached = deliveries.reusable_result(manifest, reuse_key)
                         if cached is None:
-                            if contracts:
+                            if contracts and not on_demand:
                                 record_tool_call(runtime, current_id)
                             output = tools.execute(current_id, node.tool, arguments,
                                                    artifact_task=(artifact_tasks or {}).get(current_id),
@@ -206,6 +215,9 @@ def graph_for(validated, policy, ledger, checkpoint_path, event, *, control=None
                         except OutputFormatError:
                             pass  # A specialized tool can still have independently verified its own representation.
                 runtime.check()
+            except material_dispatch.DispatchChoiceRequired:
+                event('dispatch_review_required', node=current_id)
+                raise
             except Exception as error:
                 details={} if type(error).__name__=='ApprovalRequired' else {'failure':failure_for(error,node_id=current_id)}
                 event('node_failed', node=current_id, error_type=type(error).__name__,**details)
@@ -662,7 +674,14 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
     blocked_steps = set(content_steps) - {unknown_model_retry[0]} if unknown_model_retry else content_steps
     if resume and _content_request_unconfirmed(control, blocked_steps):
         raise ReplayBlocked('A previous content model request has an unconfirmed outcome')
-    content_authorized = bool(content_steps) and _saved_content_authorization(control, manifest, content_gateway)
+    content_authorized = False
+    if content_steps:
+        if 'content_processing' in manifest:
+            content_authorized = _saved_content_authorization(control, manifest, content_gateway)
+            if set(content_steps) != set(manifest['content_processing']['steps']):
+                raise Conflict('Content steps no longer match the admitted grant')
+        elif control.setting('content_binding') or not optional_content_authorization(validated, content_steps):
+            raise Conflict('The original content grant is missing')
     check_routes = browser_authorized or 'purpose_workflow' in manifest
     if model_continuation is None and unknown_model_retry is None:
         control.check()
@@ -871,6 +890,9 @@ def _continue_graph_once(validated, policy, manifest, run_dir, *, control, resum
                     validated.spec, snapshot.values['completed'], decision['node_id'])
             decision.update(revision=len(history), checkpoint_id=report['checkpoint_id'], failure=failure)
             report.update(status='NEEDS_REVIEW', error_type='PlanDecisionRequired', plan_decision=decision)
+            for step, pending in snapshot.values.get('plan_blocks', {}).items():
+                if step in report['nodes'] and pending.get('kind') == material_dispatch.METHOD:
+                    report['nodes'][step] = 'WAITING_CHOICE'
             report['nodes'][decision['node_id']] = 'NEEDS_REVIEW'
             event('plan_decision', decision=decision)
         report['runtime'] = control.summary()
@@ -954,10 +976,11 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
                          'BROWSER_COLLECTION_AUTHORIZATION')
     content_steps = content_step_ids(validated.spec)
     if content_steps:
-        if content_authorized is not True:
+        if content_authorized is not True and not optional_content_authorization(validated, content_steps):
             raise tagged(Denied('Authorize sending the selected materials to the content model'),
                          'MODEL_CONTENT_AUTHORIZATION')
-        content_model = _content_run_model(content_gateway)
+        if content_authorized is True:
+            content_model = _content_run_model(content_gateway)
     goal_authorization = (validate_goal_authorization(goal_authorization or GoalAuthorization(), policy)
                           if any(isinstance(node, GoalNodeSpec) for node in validated.spec.nodes) else None)
     options = options or (RunOptions(budget=DEFAULT_GOAL_BUDGET) if goal_authorization is not None else RunOptions())
@@ -1013,7 +1036,7 @@ def prepare_workflow(spec: WorkflowSpec | PurposeWorkflowSpec, workspace: Path, 
                 manifest['browser_detail_strategy'] = DETAIL_DECISION_STRATEGY
         with control.db() as db:
             db.execute('INSERT INTO settings VALUES(?,?)', ('browser_binding', json.dumps(_browser_binding(manifest))))
-    if content_steps:
+    if content_steps and content_authorized is True:
         manifest['content_processing'] = {'model': content_model, 'steps': list(content_steps)}
         with control.db() as db:
             db.execute('INSERT INTO settings VALUES(?,?)', ('content_binding', json.dumps(_content_binding(manifest))))

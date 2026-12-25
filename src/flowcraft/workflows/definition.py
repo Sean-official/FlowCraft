@@ -29,6 +29,7 @@ from flowcraft.execution.failures import tagged
 from flowcraft.browser.url_policy import normalize_public_url
 from flowcraft.workspace.listing import file_query_parts
 from flowcraft.workspace.paths import path_metadata, workspace_metadata_path, workspace_path_parts
+from flowcraft.workflows.purpose.goal_contracts import FilterGoal, SelectionGoal
 
 
 class WorkflowInvalid(ValueError):
@@ -105,9 +106,23 @@ class ContentAgentSpec(FrozenModel):
     max_model_calls: int = Field(default=4, ge=1, le=8, strict=True)
     max_tool_calls: int = Field(default=2, ge=1, le=4, strict=True)
     max_tokens: int = Field(default=16384, ge=1024, le=65536, strict=True)
+    # This opt-in rule is part of the saved workflow, including its authorization digest.
+    dispatch: FilterGoal | SelectionGoal | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode='before')
+    @classmethod
+    def scoped_dispatch_defaults(cls, value):
+        if isinstance(value, dict) and value.get('dispatch') is not None:
+            return {'initial_tools': value.get('tools', ()), 'max_model_calls': 1, 'max_tool_calls': 1, **value}
+        return value
 
     @model_validator(mode='after')
     def tool_scope(self):
+        if self.dispatch is not None:
+            tool = DATA_TRANSFORM if self.dispatch.kind == 'filter_eq' else JSON_SELECT
+            if (self.tools != (tool,) or self.initial_tools != (tool,)
+                    or self.max_model_calls != 1 or self.max_tool_calls != 1):
+                raise ValueError('On-demand processing requires one matching tool and a single decision')
         if (len(set(self.tools)) != len(self.tools) or len(set(self.initial_tools)) != len(self.initial_tools)
                 or not set(self.initial_tools) <= set(self.tools)):
             raise ValueError('Initial tools must be unique and belong to the allowed tool scope')
@@ -124,6 +139,10 @@ class ContentProcessInputs(FrozenModel):
     def agent_output(self):
         if self.agent is not None and self.output.kind != 'json':
             raise ValueError('A material-driven node must declare a JSON output')
+        if self.agent and self.agent.dispatch:
+            kinds = ('table', 'json') if self.agent.dispatch.kind == 'filter_eq' else ('json',)
+            if len(self.materials) != 1 or next(iter(self.materials.values())).kind not in kinds:
+                raise ValueError('On-demand processing requires one compatible structured material')
         return self
 
     @field_validator('instruction')

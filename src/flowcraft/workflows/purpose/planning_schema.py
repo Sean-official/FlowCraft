@@ -77,7 +77,10 @@ def planning_response_schema(available, *, expansion):
         inputs['kind'] = {'type': 'string', 'enum': list(available['content']['input_kinds'])}
         fields['inputs'] = _named_values(identifier, _object(inputs))
         if available['content'].get('agent'):
-            refs['ContentAgentSpec'] = _object(_fields(definitions['ContentAgentSpec']))
+            # Only an operator can opt into a fallback rule or change its meaning.
+            agent_fields = _fields(definitions['ContentAgentSpec'])
+            agent_fields.pop('dispatch', None)
+            refs['ContentAgentSpec'] = _object(agent_fields)
         else:
             fields['agent'] = {'type': 'null'}
         options.append(_object(fields))
@@ -188,6 +191,8 @@ def _decode_graph(graph, location, *, subflow):
             path = (*location, 'nodes', index)
             if 'goal_checks' in node:
                 raise PlanningResponseInvalid((*path, 'goal_checks'))
+            if isinstance(node.get('agent'), dict) and 'dispatch' in node['agent']:
+                raise PlanningResponseInvalid((*path, 'agent', 'dispatch'))
             _read_mapping(node, 'inputs', path)
             # Root-relative lookup has one canonical representation in saved graphs.
             # An exact "." spelling is equivalent to the empty project-relative directory.

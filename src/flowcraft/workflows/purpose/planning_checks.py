@@ -8,6 +8,7 @@ from flowcraft.artifacts.data_transform import parse_table_rules
 from flowcraft.artifacts.json_selection import parse_selection
 from flowcraft.execution.file_policy import Denied
 from flowcraft.workflows.purpose.definition import (
+    ContentNodeSpec,
     FixedNodeSpec,
     PurposeNodeSpec,
     PurposeWorkflowInvalid,
@@ -220,13 +221,23 @@ def preserve_goal_checks(previous, proposal):
     """A regenerated subflow must keep already declared requirements and step identities."""
     if previous is None:
         return proposal
-    checks = {step.id: step for step in previous.nodes if isinstance(step, FixedNodeSpec) and step.goal_checks}
+    checks = {step.id: step for step in previous.nodes
+              if (isinstance(step, FixedNodeSpec) and step.goal_checks)
+              or (isinstance(step, ContentNodeSpec) and step.agent and step.agent.dispatch)}
     if not checks:
         return proposal
     nodes = []
     for step in proposal.nodes:
         original = checks.pop(step.id, None)
-        if original is not None:
+        if isinstance(original, ContentNodeSpec):
+            # Regenerating the surrounding graph cannot silently turn a schema-only
+            # delegation into an operation that uploads entire documents.
+            if not isinstance(step, ContentNodeSpec) or step.inputs.keys() != original.inputs.keys():
+                raise PurposeWorkflowInvalid(
+                    'GOAL_CHECK_CONFLICT', '请保留按需委派步骤及其材料输入。', ('subflow', 'nodes')
+                )
+            step = original
+        elif original is not None:
             if not isinstance(step, FixedNodeSpec) or step.tool != original.tool:
                 raise PurposeWorkflowInvalid(
                     'GOAL_CHECK_CONFLICT', '已有业务要求不能由 AI 建议删除。', ('subflow', 'nodes')

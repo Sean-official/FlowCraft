@@ -59,6 +59,10 @@ function ContentSettings({node, graph, parent, subflow, readOnly, portOptions, p
   const otherProblem = !instructionProblem && !inputsProblem && !resultProblem &&
     !Object.hasOwn(node.inputs, String(field)) ? problem?.message : undefined;
   const fields = node.output.required_fields?.join('\n') || '';
+  const [onlyInput] = Object.keys(node.inputs);
+  const adaptEmpty = Object.keys(node.inputs).length===1 && !node.inputs[onlyInput].value
+    && !graph.bindings.some(link=>link.target.node===node.id)
+    && !subflow?.input_map.some(link=>link.node===node.id);
   return <div className="purpose-settings" {...invalidSection(otherProblem, problemId)}>
     <ValidationFieldMessage id={problemId} message={otherProblem} />
     <label className="parameter">处理要求
@@ -66,8 +70,16 @@ function ContentSettings({node, graph, parent, subflow, readOnly, portOptions, p
         {...invalidControl(instructionProblem, problemId)} onChange={event=>onChange({...node,instruction:event.target.value})}/>
     </label>
     <ValidationFieldMessage id={problemId} message={instructionProblem} />
-    <AgentToolSettings value={node.agent} disabled={readOnly} onChange={agent=>onChange({...node,agent,
-      output:agent?{...node.output,kind:'json' as const}:node.output})}/>
+    <AgentToolSettings key={node.id+JSON.stringify(node.agent?.dispatch??null)} value={node.agent} materials={Object.values(node.inputs).map(material=>material.kind)}
+      adaptEmpty={adaptEmpty} disabled={readOnly} onChange={agent=>{
+        const inputs={...node.inputs};
+        if(agent?.dispatch&&adaptEmpty){
+          const material=inputs[onlyInput];
+          const kind=agent.dispatch.kind==='selection'||material.kind==='json'?'json':'table';
+          inputs[onlyInput]={...material,kind};
+        }
+        onChange({...node,agent,inputs,output:agent?{...node.output,kind:'json' as const}:node.output});
+      }}/>
     <fieldset {...invalidSection(inputsProblem, problemId)}><legend>材料</legend>
       <ValidationFieldMessage id={problemId} message={inputsProblem} />
       {Object.entries(node.inputs).map(([id,material],index)=>{
@@ -86,10 +98,10 @@ function ContentSettings({node, graph, parent, subflow, readOnly, portOptions, p
               value={material.label||''} disabled={readOnly} onChange={event=>update({...material,label:event.target.value})}/>
             <select aria-label={`${label} 类型`} value={material.kind} disabled={readOnly}
               onChange={event=>update({...material,kind:event.target.value as MaterialKind})}>
-              <option value="text">文本</option><option value="json">JSON 或网页内容</option><option value="table">表格</option>
-              <option value="image">图片（PNG 或 JPEG）</option>
+              <option value="text" disabled={!!node.agent?.dispatch}>文本</option><option value="json">JSON 或网页内容</option><option value="table" disabled={node.agent?.dispatch?.kind==='selection'}>表格</option>
+              <option value="image" disabled={!!node.agent?.dispatch}>图片（PNG 或 JPEG）</option>
             </select>
-            {!readOnly&&<button type="button" className="button secondary" aria-label={`移除${label}`}
+            {!readOnly&&<button type="button" className="button secondary" aria-label={`移除${label}`} disabled={!!node.agent?.dispatch}
               onClick={()=>onChange({...node,inputs:omitEntry(node.inputs,id)})}><Trash2 size={13}/></button>}
           </div>
           <InputSourcePicker graph={graph} target={target} label={label} portOptions={portOptions} options={options}
@@ -100,7 +112,7 @@ function ContentSettings({node, graph, parent, subflow, readOnly, portOptions, p
             problem={!selectSource?message:undefined} onChange={value=>update({...material,value})}/>}
         </div>;
       })}
-      {!readOnly&&<button type="button" className="button secondary" disabled={Object.keys(node.inputs).length>=12} onClick={()=>{
+      {!readOnly&&<button type="button" className="button secondary" disabled={!!node.agent?.dispatch||Object.keys(node.inputs).length>=12} onClick={()=>{
         const keys=Object.keys(node.inputs);
         const id=nextName('material',keys);
         onChange({...node,inputs:{...node.inputs,[id]:{kind:'text' as const,label:`材料 ${id.split('_').at(-1)}`}}});

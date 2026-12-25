@@ -10,7 +10,7 @@ import {
   formatJsonPath, parseJsonSelection,
 } from '../../workflows/purpose/extractionRules';
 import {displayNodeStatus} from '../failures';
-import {resolveExecutionStep, purposeSourceLabel, formatRecordGroupName, runToolLabel, runWriteTarget, isManagedArtifactPath} from '../runLabels';
+import {dispatchRouteLabel,stepDispatch,resolveExecutionStep, purposeSourceLabel, formatRecordGroupName, runToolLabel, runWriteTarget, isManagedArtifactPath} from '../runLabels';
 import {isCompletedNodeStatus, STATUS, type Run, type TaskProgress} from '../types';
 import './execution-plan.css';
 
@@ -86,7 +86,7 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
     const added = run?.plan_revisions?.find(change => !change.superseded && change.added_steps.includes(id));
     const swapped = run?.plan_revisions?.find(change => !change.superseded && change.node_id === id && change.replacement_tool);
     const rebound = run?.plan_revisions?.filter(change => !change.superseded && change.node_id === id &&
-      ['column_binding','chart.bar','browser.pagination','browser.archive'].includes(change.method)).at(-1);
+      ['column_binding','chart.bar','browser.pagination','browser.archive','material_dispatch'].includes(change.method)).at(-1);
     const {owner,operation}=resolveExecutionStep(workflow,trace,added?.node_id??id);
     const label = swapped?.replacement_tool === 'json.select' ? EXTRACTION_LABEL
       : added?.method === 'json.select' ? EXTRACTION_LABEL
@@ -110,7 +110,11 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
     if (status === 'BLOCKED' && (run?.plan_decision || ['RUNNING', 'QUEUED', 'PAUSING', 'PAUSED', 'WAITING_APPROVAL'].includes(run?.status ?? ''))) {
       status = 'PENDING';
     }
-    return {id,label,detail,status,checks,target,materials,parameters,parent:owner?.kind==='purpose'?purposeNodeTitle(owner):null};
+    const dispatch=stepDispatch(run,id);
+    const dispatchDetail=dispatch
+      ?[dispatchRouteLabel[dispatch.route],dispatch.reason,dispatch.choice,dispatch.confirmed?'已人工确认':''].filter(Boolean).join(' · ')
+      :operation?.kind==='content'&&operation.agent?.dispatch?'本地优先，按需委派':undefined;
+    return {id,label,detail,status,checks,target,materials,parameters,dispatchDetail,parent:owner?.kind==='purpose'?purposeNodeTitle(owner):null};
   });
   const completed = steps.filter(step => isCompletedNodeStatus(step.status)).length;
   const remainingStops=run&&!['SUCCEEDED','CANCELLED','REJECTED','BUDGET_EXCEEDED','CONFLICT'].includes(run.status)?run.pause_before:undefined;
@@ -119,7 +123,7 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
     <header><h3>{title}</h3><span>{run ? completed + '/' : ''}{steps.length} 步</span></header>
     {!run && <p>材料就绪的分支可能先执行。需要你决定时，系统会暂停并保留进度。</p>}
     <ol>
-      {steps.map(({id,label,detail,parent,checks,target,materials,parameters,status}, index) => {
+      {steps.map(({id,label,detail,parent,checks,target,materials,parameters,dispatchDetail,status}, index) => {
         const current = ['RUNNING', 'PAUSED', 'NEEDS_REVIEW', 'UNKNOWN', 'WAITING_APPROVAL', 'INTERRUPTED'].includes(status);
         const duplicate=steps.some(step=>step.id!==id&&step.label===label&&step.parent===parent);
         const stepName=[parent,duplicate?`第 ${index+1} 步`:null,label].filter(Boolean).join(' · ');
@@ -130,6 +134,7 @@ export default function ExecutionPlan({workflow, schedule, trace, run, canLocate
             {onLocate && (!canLocate || canLocate(id)) ? <button type="button" onClick={() => onLocate(id)} title="在画布中定位">{label}</button> : <strong>{label}</strong>}
             {duplicate&&<small>第 {index+1} 步</small>}
             {detail&&detail!==label&&<p>{detail}</p>}
+            {dispatchDetail&&<small>{dispatchDetail}</small>}
             {materials.map((material,index)=><small key={index}>{material}</small>)}
             {parameters&&<small>{parameters}</small>}
             {typeof target === 'string' && target && <small>保存到 · <code>{target}</code></small>}

@@ -37,8 +37,10 @@ type RunModelFailure = {kind:ModelFailureKind;stage:'connect'|'request'|'respons
 type ReusedOutput = {source_run_id:string;source_node_id:string};
 export type LocalToolCall = {number:number;tool:AgentTool;tool_version:number;material:string;status:string;
   source:{path:string;sha256:string};parameters:Record<string,string>;sha256?:string;code?:string};
+export type DispatchReceipt = {route:'local'|'agent'|'human';reason:string;choice?:string;confirmed?:boolean};
 export type StepReceipt = {tool:string;status:string;calls:number;model_calls:number;unconfirmed_requests?:number;reused_from?:ReusedOutput;
   decision?:{status:string;stop_code?:string;selected_call?:number;output?:{sha256:string};tool_calls:LocalToolCall[];
+    dispatch?:DispatchReceipt;
     reads?:{material:string;sha256:string;segments:number[];next:number|null}[];
     discoveries:{available:string[];authorization_required:string[]}[]}|null};
 export type BusinessAgent = {status:string;waiting_inputs:Record<string,OutputRef>;waiting_for:string[];
@@ -64,8 +66,9 @@ export type GoalReview = {
 };
 export type PlanDecision = {node_id:string;reason:string;options?:string[];evidence_sha256?:string;
   revision:number;checkpoint_id:string;
-  kind?:'browser_archive'|'browser_page'|'chart_type'|'column_binding';
+  kind?:'browser_archive'|'browser_page'|'chart_type'|'column_binding'|'material_dispatch';
   archive_label?:string;archive_scope?:string;decline_option?:string;
+  option_labels?:Record<string,string>;option_summaries?:Record<string,string>;recommended?:string;
   page_number?:number;page_count?:number;collected?:number;total?:number;
   requested_column?:string;column_usage?:string;repair_scope?:RepairScope;
   checked_steps?:string[];downstream_rejections?:number;
@@ -121,6 +124,7 @@ export function isCompletedNodeStatus(status:string) {
 
 export const STATUS:Record<string,string> = {
   DRAFT:'待校验',PENDING:'待执行',QUEUED:'排队中',RUNNING:'执行中',SUCCEEDED:'已完成',REUSED:'已复用',FAILED:'执行失败',
+  WAITING_CHOICE:'等待核对',
   BLOCKED:'已阻断',WAITING_APPROVAL:'等待审批',PAUSING:'正在暂停',PAUSED:'已暂停',REJECTED:'已拒绝',INTERRUPTED:'已中断',NEEDS_REVIEW:'需人工核对',
   CONFLICT:'资源冲突',CANCELLING:'正在取消',CANCELLED:'已取消',BUDGET_EXCEEDED:'预算已用尽',
   UNKNOWN:'结果未知',MODEL_UNCONFIRMED:'AI 处理已停止',MODEL_FAILED:'AI 处理失败',

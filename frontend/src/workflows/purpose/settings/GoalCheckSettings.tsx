@@ -1,13 +1,12 @@
 import {useState} from 'react';
-import {ListChecks, PencilLine, Plus, Trash2, X} from 'lucide-react';
+import {ListChecks, PencilLine, Plus, Trash2} from 'lucide-react';
 import type {BusinessGoal, PurposeFixedNode} from '../types';
+import FieldPathEditor, {fieldPath, fieldSegments, validFieldText as valid} from './FieldPathEditor';
 import './goal-checks.css';
 
 type Kind = BusinessGoal['kind'];
-type Segment = {index:boolean;text:string};
 const titles:Record<Kind,string>={filter_eq:'筛选条件',sum:'求和列',selection:'提取路径',match_once:'逐行匹配'};
 const choices:Record<string,Kind[]>={'data.transform':['filter_eq','sum'],'data.join':['match_once'],'json.select':['selection']};
-const emptySegment=():Segment=>({index:false,text:''});
 
 export function businessGoalLabel(goal:BusinessGoal) {
   switch(goal.kind){
@@ -21,35 +20,19 @@ export function businessGoalLabel(goal:BusinessGoal) {
 function CheckForm({kind,initial,save,cancel}:{kind:Kind;initial?:BusinessGoal;save:(g:BusinessGoal)=>void;cancel:()=>void}){
   const [column,setColumn]=useState(initial&&'column' in initial?initial.column:initial?.kind==='match_once'?initial.row_id??'':'');
   const [value,setValue]=useState(initial?.kind==='filter_eq'?initial.value:'');
-  const [path,setPath]=useState<Segment[]>(()=>initial?.kind==='selection'?initial.path.map(p=>
-    ({index:typeof p==='number',text:typeof p==='number'?String(p+1):p})):[emptySegment()]);
-  const setSegment=(index:number,segment:Segment)=>setPath(path.map((p,i)=>i===index?segment:p));
-  const valid=(s:string)=>!!s.trim()&&!/[\p{Cc}\p{Cf}]|(?:sk|rk)-[\w-]{10,}|[0-9a-f]{48,}|https?:\/\/|[\\]|^\/|\bbearer\s+\S+|\b(?:password|secret|token|api[_-]?key)\s*[:=]\s*\S+/iu.test(s.trim());
-  const ready=kind==='selection'?path.every(p=>p.index?/^[1-9]\d*$/.test(p.text)&&Number(p.text)<=2147483648:valid(p.text))
+  const [path,setPath]=useState(()=>fieldSegments(initial?.kind==='selection'?initial.path:undefined));
+  const selection=fieldPath(path);
+  const ready=kind==='selection'?!!selection
     :valid(column)&&(kind!=='filter_eq'||valid(value));
   const submit=()=>{
     if (!ready) return;
-    if(kind==='selection')save({kind,path:path.map(p=>p.index?Number(p.text)-1:p.text.trim())});
+    if(kind==='selection')save({kind,path:selection!});
     if(kind==='sum')save({kind,column:column.trim()});
     if(kind==='match_once')save({kind,row_id:column.trim()});
     if(kind==='filter_eq')save({kind,column:column.trim(),value:value.trim()});
   };
   return <div className="goal-field-edit" role="group" aria-label={`设置${titles[kind]}要求`}>
-    {kind==='selection'?<>
-      {path.map((p,i)=><div key={i} className="goal-path-segment">
-        <select aria-label={`第 ${i+1} 层类型`} value={p.index?'index':'key'}
-          onChange={e=>setSegment(i,{index:e.target.value==='index',text:''})}>
-          <option value="key">字段</option><option value="index">第几项</option>
-        </select>
-        <input aria-label={`第 ${i+1} 层${p.index?'序号':'字段名'}`} maxLength={p.index?10:120}
-          inputMode={p.index?'numeric':'text'} value={p.text} placeholder={p.index?'从 1 开始':'字段名'}
-          onChange={e=>setSegment(i,{...p,text:e.target.value})}/>
-        {path.length>1&&<button type="button" className="button secondary" aria-label={`移除第 ${i+1} 层`}
-          onClick={()=>setPath(path.filter((_,k)=>i!==k))}><X size={14}/></button>}
-      </div>)}
-      {path.length<16&&<button type="button" className="button secondary" onClick={()=>setPath([...path,emptySegment()])}>
-        <Plus size={13}/>下一层</button>}
-    </>:<>
+    {kind==='selection'?<FieldPathEditor path={path} onChange={setPath}/>:<>
       <label>{kind==='sum'?'要求求和的列':kind==='match_once'?'左表的记录编号列':'要求筛选的列'}
         <input value={column} maxLength={120} placeholder={kind==='sum'?'如 预计分钟':kind==='match_once'?'如 作业编号':'如 提交状态'} onChange={e=>setColumn(e.target.value)}/>
       </label>

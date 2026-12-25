@@ -765,6 +765,11 @@ def _arguments(node: ExecutionStep, assigned, scope: _Scope, *, external=frozens
         if node.agent is not None and node.output.kind != 'json':
             scope.fail('INPUT', 'A material-driven node must declare a JSON output',
                        scope.position(node.id, 'output', 'kind'), node.id)
+        if node.agent and node.agent.dispatch:
+            kinds = ('table', 'json') if node.agent.dispatch.kind == 'filter_eq' else ('json',)
+            if len(node.inputs) != 1 or next(iter(node.inputs.values())).kind not in kinds:
+                scope.fail('INPUT', '按需委派需要一份与处理方式匹配的表格或 JSON 材料。',
+                           scope.position(node.id, 'inputs'), node.id)
         materials = {}
         for name, port in node.inputs.items():
             if name in external:

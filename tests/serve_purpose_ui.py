@@ -158,6 +158,14 @@ class SimulatedPurposeGateway:
 def simulated_content_request(request):
     payload = json.loads(request.content)
     materials, task = [json.loads(item['text']) for item in payload['input'][1]['content']]
+    if 'candidates' in materials:
+        if task['kind'] == 'selection':
+            assert '排除已归档的课程' in task['instruction']
+            assert materials == {'candidates': {'1': '归档课程', '2': '在读课程'}}
+        else:
+            assert task['instruction'] == '筛选待提交的作业'
+            assert materials == {'candidates': {'1': '交付进度', '2': '审核意见'}}
+        return completed_content({'choice': '2'}, tokens={'total_tokens': 120}, model='simulated-purpose-content')
     assert task['instruction'] == MATERIAL_AGENT_TASK
     assert list(task['tools']) == ['data.transform']
     name, = materials['materials']

@@ -6,7 +6,7 @@ export type EditorWorkflow = V3WorkflowSpec | PurposeWorkflowSpec;
 export type ContentRequest = {node:string;instruction:string;agent?:AgentOptions;materials:{
   name:string;label:string;kind:string;filename?:string;workspace_path?:string;producer?:{node:string;output:string};mime_types?:string[];
 }[]};
-export type ContentAuthorization = {model:string;steps:string[];requests?:ContentRequest[];scope?:string};
+export type ContentAuthorization = {model:string;steps:string[];requests?:ContentRequest[];scope?:string;optional?:boolean;configured?:boolean};
 export type BrowserCollectionMode = 'public_snapshot'|'public_interactive'|'isolated_fixture';
 export type BrowserCollectionAuthorization = {model:string;steps:string[];mode:BrowserCollectionMode;reasoning_effort:string;
   policy?:string;available_modes?:BrowserCollectionMode[];search_steps?:{step:string;query:string}[]};

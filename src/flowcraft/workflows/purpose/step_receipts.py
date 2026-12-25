@@ -35,6 +35,15 @@ def read_step_receipts(control, contracts, report):
                 receipt['reused_from'] = reused
             if definition['local_decisions']:
                 from flowcraft.workflows.nodes.material_agent import agent_step_receipt
-                receipt['decision'] = agent_step_receipt(control, step)
+                decision = agent_step_receipt(control, step)
+                # A declined choice never calls the material tool again. Project the durable
+                # run outcome over its outstanding offer without hiding uncertain requests.
+                if (decision and decision.get('dispatch') and decision['status'] == 'NEEDS_REVIEW'
+                        and report.get('status') in {'REJECTED', 'CANCELLED'} and not open_requests):
+                    decision['status'] = 'REJECTED' if receipt['status'] == 'REJECTED' else 'CANCELLED'
+                    decision['dispatch']['reason'] = '本次运行已停止，未采用候选项。'
+                elif decision and decision.get('dispatch') and receipt['status'] == 'WAITING_CHOICE':
+                    decision['status'] = 'WAITING_CHOICE'
+                receipt['decision'] = decision
             result[step] = receipt
     return result

@@ -218,7 +218,7 @@ export default function Workbench(){
   const draftInstructionTooLong=draftInstruction.length>purposeInstructionLimit;
   const originalPurpose=purposeHistory||(!viewingHistory?(draftPreview||purposeGraph):null);
   const canvasRun=pausedDraft?null:viewingHistory?run:draftPreview?null:currentPurposeRun;
-  const revisions=useMemo(()=>canvasRun?.plan_revisions?.filter(change=>change.method!=='manual_edit'&&!change.superseded),
+  const revisions=useMemo(()=>canvasRun?.plan_revisions?.filter(change=>!['manual_edit','material_dispatch'].includes(change.method)&&!change.superseded),
     [canvasRun?.plan_revisions]);
   const frozenPurpose=canvasRun?.purpose_document||originalPurpose;
   const trace=canvasRun?.purpose_trace;
@@ -1153,7 +1153,8 @@ export default function Workbench(){
         {drawGraph&&shownPurpose&&!pausedDraft&&!draftPreview&&<PlanOverview
           workflow={shownPurpose} run={canvasRun??null} status={runStatus} action={canvasStatusAction}
           lockNotice={lockOnCanvas?(canEditPausedRun?'编辑计划只影响本次运行':'原工作流暂时锁定'):undefined}
-          detailsVisible={runPanelVisible} original={showingOriginal} canSwitch={canSwitchPlan}
+          detailsVisible={runPanelVisible} original={showingOriginal}
+          canSwitch={canSwitchPlan&&(!!revisedPlan||planDecision?.kind!=='material_dispatch')}
           revision={revisedPlan?revisions?.at(-1)?.revision:undefined}
           onSwitch={()=>setOriginalPlanRun(showingOriginal?null:canvasRun?.run_id??null)}
           onDetails={openRunStatus} onResults={openResults}/>}
@@ -1357,7 +1358,7 @@ export default function Workbench(){
           {!!runNodeCount&&(!currentOnCanvas||showingOriginal||stepCounts.total!==runNodeCount)&&<span className="studio-progress"><progress max={runNodeCount} value={completed} aria-label="已完成节点"/>{completed}/{runNodeCount} 节点
             {stepCounts.total!==runNodeCount&&<> · {stepCounts.completed}/{stepCounts.total} 步</>}</span>}
           {['RUNNING','PAUSING'].includes(run.status)&&run.content_model_progress&&<span className="studio-progress">
-            {run.content_model_progress==='generating'?'AI 正在生成结果':'AI 已接收材料'}
+            {run.content_model_progress==='generating'?'AI 正在生成结果':'AI 已接收处理请求'}
           </span>}
           {canPause&&<button type="button" className="button secondary" disabled={busy||cancelPending} onClick={()=>void pause()}>
             {pausePending?<LoaderCircle size={14} className="spin"/>:<Pause size={14}/>} {pausePending?'正在提交…':'暂停运行'}

@@ -1,7 +1,7 @@
 import {canvasNodeId} from '../workflows/purpose/canvas/graphLayout';
 import {visibleFilename,type NodeFact} from '../workflows/purpose/nodeFacts';
 import {displayNodeStatus,runFailure} from './failures';
-import {formatRecordGroupName,projectResultPath,resolveExecutionStep} from './runLabels';
+import {dispatchRouteLabel,formatRecordGroupName,projectResultPath,resolveExecutionStep,stepDispatch} from './runLabels';
 import {isCompletedNodeStatus,nodeArtifact,type Run} from './types';
 import type {BackgroundSummary} from './BackgroundActivity';
 
@@ -24,13 +24,17 @@ export function canvasRunFacts(run:Run|null,workspace?:string,inserted?:Inserted
     }
     const decision=run.plan_decision;
     const collection=run.browser_collection_progress?.[id];
+    const dispatch=stepDispatch(run,id);
+    const badge=dispatch&&{route:dispatch.route,label:decision?.node_id===id&&decision.recommended
+      ?'AI 建议':dispatchRouteLabel[dispatch.route]};
     const output=run.outputs[id];
     const asset=nodeArtifact(output)?output:output?.path;
     if(decision?.node_id===id){
-      facts.set(key,{label:'需确认',value:decision.kind==='browser_archive'?'是否使用归档资料'
+      facts.set(key,{dispatch:badge,label:'需确认',value:decision.kind==='browser_archive'?'是否使用归档资料'
         :decision.kind==='browser_page'?'是否从第 '+decision.page_number+' 页继续'
         :decision.kind==='chart_type'?'是否改用条形图'
         :decision.kind==='column_binding'?'确认'+(decision.column_usage||'使用')+'列'
+        :decision.kind==='material_dispatch'?(decision.option_labels?.[decision.recommended??'']||'选择处理依据')
         :decision.options?.length?'请选择要处理的数据':'请核对计划调整'});
     }else if(state==='UNKNOWN'||state==='MODEL_UNCONFIRMED'){
       facts.set(key,{label:'待核对',value:'先检查上次操作是否生效'});
@@ -40,6 +44,9 @@ export function canvasRunFacts(run:Run|null,workspace?:string,inserted?:Inserted
       facts.set(key,{label:'问题',value:failure.title});
     }else if(state==='PAUSED'){
       facts.set(key,{label:'停点',value:run.paused_before===id?'继续后执行这一步':'等待继续运行'});
+    }else if(dispatch){
+      facts.set(key,{dispatch:badge,label:dispatch.confirmed?'已确认':'依据',value:dispatch.choice??dispatch.reason,
+        detail:dispatch.reason+(dispatch.choice?' · '+dispatch.choice:'')});
     }else if(collection){
       const {operation}=resolveExecutionStep(run.purpose_document,run.purpose_trace,id);
       const pages=operation&&!operation.kind&&operation.tool==='browser.collect_pages';

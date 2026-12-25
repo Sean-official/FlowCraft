@@ -2,6 +2,7 @@ import {useId,useLayoutEffect,useRef,useState} from 'react';
 import {Play,ShieldCheck,X} from 'lucide-react';
 import type {RunAuthorization} from './types';
 import ExecutionPlan from './plan/ExecutionPlan';
+import {businessGoalLabel} from '../workflows/purpose/settings/GoalCheckSettings';
 import type {PurposeWorkflowSpec} from '../workflows/purpose/types';
 import {CONTENT_TYPES,type ContentKind} from '../workflows/content';
 import type {BrowserCollectionAuthorization,BrowserCollectionMode,BrowserSiteGrant,ContentAuthorization,Validation,WebModelConsent} from '../workflows/editor/types';
@@ -35,12 +36,16 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
   const collectionModes=browserCollection?.available_modes??(browserCollection?[browserCollection.mode]:[]);
   const fixtureCollection=collectionMode==='isolated_fixture';
   const hasFixedBrowser=browserUrls.length>0;
+  const optionalContent=!!contentProcessing?.optional;
+  const contentConfigured=contentProcessing?.configured??modelConfigured;
+  const hasDispatch=optionalContent||!!contentProcessing?.requests?.some(request=>request.agent?.dispatch);
+  const requiredContent=!!contentProcessing&&!optionalContent;
   const needsGrant=hasGoal||hasFixedBrowser||computerSteps.length>0||!!contentProcessing||!!browserCollection;
-  const webContent=hasFixedBrowser&&!!contentProcessing&&!!webModelConsent?.content;
+  const webContent=hasFixedBrowser&&requiredContent&&!hasDispatch&&!!webModelConsent?.content;
   const webCollection=hasFixedBrowser&&!!browserCollection&&!!webModelConsent?.collection;
   const webModels=[...new Set([webContent&&contentProcessing?.model,webCollection&&!fixtureCollection&&browserCollection?.model].filter(Boolean))];
   const canExecute=(!hasGoal||model)&&(!hasFixedBrowser||fixedBrowser)&&(!computerSteps.length||computer)&&
-    (!contentProcessing||content||webContent)&&(!browserCollection||((collection||webCollection)&&!!collectionModes.length))&&(!webModels.length||modelConfigured);
+    (!requiredContent||content||webContent)&&(!browserCollection||((collection||webCollection)&&!!collectionModes.length))&&(!webModels.length||modelConfigured);
   const stepLabel=(step:string)=>purposeExecutionLabel(plan?.workflow,plan?.checked.purpose_trace,step);
   const writes=plan?.workflow.schema_version===5?plan.checked.schedule.flatMap(id=>{
     const {operation}=resolveExecutionStep(plan.workflow,plan.checked.purpose_trace,id);
@@ -48,7 +53,8 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
     return typeof path==='string'&&path.trim()&&!isManagedArtifactPath(path)?[{id,path}]:[];
   }):[];
   const fileSteps=writes.map(write=>write.id);
-  const modelNeeded=hasGoal||!!contentProcessing||!!browserCollection&&!fixtureCollection;
+  const modelNeeded=hasGoal||requiredContent||!!browserCollection&&!fixtureCollection;
+  const grantsNeeded=hasGoal||hasFixedBrowser||computerSteps.length>0||requiredContent||!!browserCollection||content;
   const missingModel=modelNeeded&&!modelConfigured;
   const reviewPermissions=()=>{
     const input=dialog.current?.querySelector<HTMLInputElement>('.authorization-option input:enabled:not(:checked)');
@@ -68,7 +74,7 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
     return ()=>layer?.close();
   },[]);
   return <dialog className="studio-layer-dialog goal-authorization" ref={dialog} aria-labelledby={id+'-heading'} onCancel={event=>{event.preventDefault();onClose();}}>
-    <header><h2 id={id+'-heading'}>{!needsGrant?'确认执行计划':contentProcessing?'本次内容处理的授权':computerSteps.length?'本次应用操作的授权':hasGoal?'本次目标运行的授权':'本次网页浏览的授权'}</h2><button className="icon-button" type="button" aria-label={needsGrant?'关闭运行授权':'关闭执行计划'} onClick={onClose}><X size={18}/></button></header>
+    <header><h2 id={id+'-heading'}>{!needsGrant||optionalContent?'确认执行计划':contentProcessing?'本次内容处理的授权':computerSteps.length?'本次应用操作的授权':hasGoal?'本次目标运行的授权':'本次网页浏览的授权'}</h2><button className="icon-button" type="button" aria-label={needsGrant?'关闭运行授权':'关闭执行计划'} onClick={onClose}><X size={18}/></button></header>
     <form className="studio-layer-body" onSubmit={event=>{
       event.preventDefault();
       if(!canExecute||missingModel)return;
@@ -84,7 +90,7 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
         if(browserSites?.length)authorization.browser_site_policy=browserSites[0].scope.version;
       }
       if(computerSteps.length)authorization.computer_authorized=true;
-      if(contentProcessing){
+      if(contentProcessing&&(content||webContent)){
         if(!webContent)authorization.allow_model_content=true;
         authorization.content_model=contentProcessing.model;
         if(contentProcessing.scope)authorization.content_scope=contentProcessing.scope;
@@ -116,7 +122,7 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
       {needsGrant&&<section className="authorization-heading" tabIndex={-1} aria-label="本次运行所需权限">
         <h3>本次运行所需权限</h3>
         <p>只勾选你同意的操作。这些授权仅用于本次运行。</p>
-        {modelNeeded&&<p>{missingModel?'本机尚未配置运行这些步骤所需的模型。AI 规划与执行需要分别配置。':'调用模型可能产生费用，请核对将发送的材料和处理要求。'}</p>}
+        {(modelNeeded||content)&&<p>{missingModel?'本机尚未配置运行这些步骤所需的模型。AI 规划与执行需要分别配置。':'调用模型可能产生费用，请核对将发送的材料和处理要求。'}</p>}
         {!!computerSteps.length&&<p>后台应用操作仍在实验中。请使用文件副本，保存结果不明确时先核对文件，避免重复操作。</p>}
       </section>}
       {hasGoal&&<>
@@ -163,18 +169,23 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
       </>}
       {contentProcessing&&<>
         {!webContent&&<label className="authorization-option">
-          <input type="checkbox" checked={content} disabled={!modelConfigured} onChange={event=>setContent(event.target.checked)}/>
-          <span>允许模型读取本次内容处理的材料
-            <small>{modelConfigured?`本次绑定的材料内容和处理要求将发送给 OpenAI 的 ${contentProcessing.model}。`:'本地服务尚未配置模型。'}</small>
+          <input type="checkbox" checked={content} disabled={!contentConfigured} onChange={event=>setContent(event.target.checked)}/>
+          <span>{optionalContent?'允许 AI 在本地规则无法匹配时提出建议':'允许模型读取本次内容处理的材料'}
+            <small>{optionalContent
+              ?contentConfigured?`可选。仅在需要建议时，将处理要求和候选字段名或路径发给 ${contentProcessing.model}。材料正文留在本机。`:'本地服务尚未配置模型，仍可由本地工具或人工处理。'
+              :modelConfigured?`本次绑定的普通内容处理材料和要求将发送给 OpenAI 的 ${contentProcessing.model}。`:'本地服务尚未配置模型。'}</small>
+            {hasDispatch&&!optionalContent&&<small>同时授权按需委派步骤在规则无法匹配时发送处理要求和候选字段名或路径，材料正文留在本机。</small>}
           </span>
         </label>}
-        {!!contentProcessing.requests?.length&&<ul className="authorization-materials" aria-label="提交给内容模型的材料和处理要求">
+        {optionalContent&&<p className="authorization-note">不勾选也可以运行，规则无法匹配时由你确认处理依据。</p>}
+        {!!contentProcessing.requests?.length&&<ul className="authorization-materials" aria-label={hasDispatch?'内容处理材料和授权范围':'提交给内容模型的材料和处理要求'}>
           {contentProcessing.requests.map((request,index)=>{
             const {operation}=resolveExecutionStep(plan?.workflow,plan?.checked.purpose_trace,request.node);
             return <li key={request.node}>
               <strong>{stepLabel(request.node)||`第 ${index+1} 项内容处理`}</strong>
-              <p>{request.instruction}</p>
-              {request.agent&&<p>允许使用{request.agent.tools.map(runToolLabel).join('、')}。
+            <p>{request.instruction}</p>
+            {request.agent?.dispatch&&<p>{businessGoalLabel(request.agent.dispatch)}。本地优先，最多请求 1 次 AI 建议。</p>}
+              {request.agent&&!request.agent.dispatch&&<p>允许使用{request.agent.tools.map(runToolLabel).join('、')}。
                 最多 {request.agent.max_model_calls} 次模型调用、{request.agent.max_tool_calls} 次工具调用。
                 {request.agent.max_tokens && <>本步骤的模型用量上限为 {request.agent.max_tokens.toLocaleString()} 个词元（token）。</>}</p>}
               <ul>{request.materials.map((material,materialIndex)=>{
@@ -208,7 +219,7 @@ export default function RunAuthorizationDialog({plan,hasGoal,browserUrls,browser
         <button className="button secondary" type="button" onClick={onClose}>取消</button>
         {(!canExecute||missingModel)&&<button type="button" className="button secondary permission-jump"
           onClick={reviewPermissions}>{missingModel?'查看缺少的配置':'查看待确认权限'}</button>}
-        <button className="button primary" disabled={!canExecute||missingModel}>{needsGrant
+        <button className="button primary" disabled={!canExecute||missingModel}>{grantsNeeded
           ? <><ShieldCheck size={15}/>授权并执行</> : <><Play size={15}/>按计划执行</>}</button></div>
     </form>
   </dialog>;

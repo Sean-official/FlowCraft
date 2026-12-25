@@ -3,7 +3,8 @@ import {parseJsonSelection, parseTableProjection, validProjectionColumn} from '.
 import {describeTableFilter, readTableFilters, readTableLimit, readTableSorts, sortDirections,type TableFilter} from './tableRowRules';
 import type {PurposeGraphNode, PurposeValue} from './types';
 
-export type NodeFact={label:string;value:string;detail?:string;applicationStep?:{phase?:string;readback?:boolean}};
+export type NodeFact={label:string;value:string;detail?:string;applicationStep?:{phase?:string;readback?:boolean};
+  dispatch?:{route:'local'|'agent'|'human';label:string}};
 
 const record=(item:unknown):item is Record<string,unknown>=>!!item&&typeof item==='object'&&!Array.isArray(item);
 const text=(value:PurposeValue|undefined)=>typeof value==='string'?value.trim():'';
@@ -85,7 +86,14 @@ export function nodeFacts(node:PurposeGraphNode,application?:string):NodeFact[]{
     if(checks.length)facts.push({label:'核对',value:checks.join('、')});
     return facts;
   }
-  if(node.kind==='content')return [{label:'任务',value:node.instruction.trim().split(/[。！？\n]/,1)[0]||'请填写处理要求'}];
+  if(node.kind==='content'){
+    const rule=node.agent?.dispatch;
+    const task={label:'任务',value:node.instruction.trim().split(/[。！？\n]/,1)[0]||'请填写处理要求'};
+    if(!rule)return [task];
+    const parameter=rule.kind==='filter_eq'?`${rule.column} = ${rule.value}`
+      :rule.path.map(part=>typeof part==='number'?`第 ${part+1} 项`:part).join(' › ');
+    return [{label:'规则',value:parameter,detail:node.instruction},{label:'执行',value:'本地优先，按需委派'}];
+  }
   if(node.kind==='computer')return [
     {label:'应用',value:application||'待选择应用'},
     {label:'操作',value:node.task||'请填写操作要求'},

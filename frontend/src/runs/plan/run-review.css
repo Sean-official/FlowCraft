@@ -27,6 +27,9 @@
 .plan-data-choices label { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; cursor: pointer; }
 .plan-data-choices label:has(:checked) { background: var(--primary-soft); border-color: var(--primary); }
 .plan-data-choices input { margin: 0; accent-color: var(--primary); }
+.dispatch-summary { display: block; color: var(--muted); font-size: 12px; }
+.dispatch-suggestion { margin-left: 6px; padding: 2px 6px; font-size: 12px; border-radius: 5px;
+  color: var(--review); background: var(--review-bg); }
 .step-replan { margin-block: 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .step-replan summary { cursor: pointer; font-weight: 600; color: var(--primary); }
 .step-replan p { margin: 8px 0; font-size: 12px; color: var(--muted); }

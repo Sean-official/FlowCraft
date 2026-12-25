@@ -207,8 +207,11 @@ def main(argv=None):
                 if sites := public_browser_grant(validated):
                     result['browser_sites'] = sites
                 if steps := content_step_ids(validated.spec):
+                    from flowcraft.workflows.nodes.content import optional_content_authorization
                     result['content_processing'] = {'model': ModelSettings.load(root, role='content').model,
                                                     'steps': steps}
+                    if optional_content_authorization(validated, steps):
+                        result['content_processing']['optional'] = True
                 if steps := browser_collection_steps(validated.spec):
                     collection = BrowserCollection(OpenAIGateway(ModelSettings.load(root, role='computer')))
                     result['browser_collection'] = collection_authorization(collection, validated, steps)

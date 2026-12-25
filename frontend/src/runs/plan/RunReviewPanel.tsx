@@ -3,7 +3,7 @@ import {AlertTriangle, LoaderCircle, Play, ScanLine} from 'lucide-react';
 import {EXTRACTION_LABEL} from '../../workflows/purpose/nodeLabels';
 import {PlanEvidence} from './PlanEvidence';
 import {modelRunFailure,runReviewNode} from '../failures';
-import {formatRecordGroupName, resolveRunStep, runWriteTarget} from '../runLabels';
+import {formatRecordGroupName, resolveRunStep, runWriteTarget, stepDispatch} from '../runLabels';
 import type {PlanDecision, Run} from '../types';
 import './run-review.css';
 
@@ -17,9 +17,9 @@ function RepairImpact({run,decision}:{run:Run;decision:PlanDecision}) {
     {scope.retained>0&&<span>保留已完成的 {scope.retained} 步</span>}
     {retainedAI>0&&retainedAI<=scope.retained&&<span>其中 {retainedAI} 个已调用 AI 的步骤无需重跑</span>}
     {scope.independent>0&&<span>另有 {scope.independent} 步不受影响</span>}
-    {scope.dependents.length>0&&<span>后续步骤
+    {scope.dependents.length>0&&<span>将影响
       <strong>{names.length===scope.dependents.length&&names.length<=3
-        ?names.join('、'):`${scope.dependents.length} 个步骤`}</strong>
+        ?names.join('、'):`后续 ${scope.dependents.length} 步`}</strong>
     </span>}
   </div>;
 }
@@ -76,6 +76,29 @@ function ColumnChoice({decision,busy,onChoose}:{
     <button className="button primary" type="submit" disabled={busy||!options.includes(choice)}>
       <Play size={14} aria-hidden="true"/>确认列名并继续
     </button>
+  </form>;
+}
+
+function DispatchChoice({decision,busy,onChoose}:{
+  decision:PlanDecision;busy:boolean;onChoose:(choice:string)=>void;
+}) {
+  const options=decision.options??[];
+  const [choice,setChoice]=useState(decision.recommended&&options.includes(decision.recommended)?decision.recommended:'');
+  const label=(option:string,index:number)=>decision.option_labels?.[option]??'选项 '+(index+1);
+  return <form onSubmit={event=>{event.preventDefault();if(!busy&&options.includes(choice))onChoose(choice);}}>
+    {!!options.length&&<fieldset className="plan-data-choices"><legend>选择处理依据</legend>
+      {options.map((option,index)=><label key={option}>
+        <input type="radio" name="dispatch-option" checked={choice===option} disabled={busy}
+          onChange={()=>setChoice(option)}/><span>{label(option,index)}{decision.recommended===option&&<strong className="dispatch-suggestion">AI 建议</strong>}
+            {decision.option_summaries?.[option]&&<span className="dispatch-summary">{decision.option_summaries[option]}</span>}</span>
+      </label>)}
+    </fieldset>}
+    <p>选择仅用于本次运行，原工作流保持不变。</p>
+    <div className="run-review-actions">
+      <button className="button primary" type="submit" disabled={busy||!options.includes(choice)}><Play size={14}/>确认选择并继续</button>
+      {decision.decline_option&&<button className="button secondary" type="button" disabled={busy}
+        onClick={()=>onChoose(decision.decline_option!)}>拒绝并停止运行</button>}
+    </div>
   </form>;
 }
 
@@ -139,6 +162,7 @@ export default function RunReviewPanel({run, heading, hasResults, busy, continui
   const model = modelRunFailure(run);
   const target = runWriteTarget(run,step?.id);
   const decision = run.plan_decision;
+  const dispatch=decision?.kind==='material_dispatch'?stepDispatch(run,decision.node_id):undefined;
 
   return <section className="run-review" aria-labelledby="run-review-title"
     data-model-failed={model && model.kind !== 'outcome_unknown' ? '' : undefined}>
@@ -148,10 +172,14 @@ export default function RunReviewPanel({run, heading, hasResults, busy, continui
       {step && <p className="run-review-step">{step.label}</p>}
       {decision ? <>
         <p>{decision.reason}</p>
+        {dispatch&&!decision.recommended&&<p>{dispatch.route==='agent'?'AI 未给出明确建议，请手动选择。':dispatch.reason}</p>}
         <PlanEvidence run={run} step={decision.node_id} digest={decision.evidence_sha256}/>
         <RepairImpact run={run} decision={decision}/>
-        {decision.kind && decision.kind !== 'column_binding' && onChoose &&
+        {decision.kind && !['column_binding','material_dispatch'].includes(decision.kind) && onChoose &&
           <AlternativeChoice decision={decision} busy={busy} onChoose={onChoose}/>}
+        {decision.kind==='material_dispatch'&&onChoose&&
+          <DispatchChoice key={JSON.stringify([run.run_id,decision.checkpoint_id,decision.revision])}
+            decision={decision} busy={busy} onChoose={onChoose}/>}
         {decision.kind === 'column_binding' && !!decision.options?.length && onChoose &&
           <ColumnChoice key={JSON.stringify([run.run_id,decision.checkpoint_id,decision.revision,decision.options])}
             decision={decision} busy={busy} onChoose={onChoose}/>}

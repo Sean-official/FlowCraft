@@ -2,7 +2,7 @@ import {purposeInputs} from '../workflows/purpose/operationCatalog';
 import {purposeNodeTitle} from '../workflows/purpose/nodeLabels';
 import type {PurposeGraphNode, PurposeWorkflowSpec} from '../workflows/purpose/types';
 import {fixedRecipe} from '../workflows/purpose/fixedRecipe';
-import {isManagedArtifactPath,purposeExecutionLabel,resolveExecutionStep,purposeSourceLabel,runToolLabel} from './runLabels';
+import {dispatchRouteLabel,isManagedArtifactPath,purposeExecutionLabel,resolveExecutionStep,purposeSourceLabel,runToolLabel} from './runLabels';
 import {STATUS,type BusinessAgent,type Run} from './types';
 
 export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
@@ -38,9 +38,12 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
         return index<0?'本次绑定的材料':materials[index][1].label?.trim()||`材料 ${index+1}`;
       };
       return <li key={id}>{title} · {step.reused_from?'使用上次保存的结果':STATUS[step.status]||'状态未记录'}
-        {step.decision?.status==='SUCCEEDED'&&<p>AI 在授权范围内选择工具，输出格式已通过检查。</p>}
+        {step.decision?.dispatch?<p>执行分工 · {dispatchRouteLabel[step.decision.dispatch.route]} · {step.decision.dispatch.reason}
+          {step.decision.dispatch.choice&&<> · {step.decision.dispatch.choice}</>}
+          {step.decision.dispatch.confirmed&&<> · 已人工确认</>}
+        </p>:step.decision?.status==='SUCCEEDED'&&<p>AI 在授权范围内选择工具，输出格式已通过检查。</p>}
         {!!step.unconfirmed_requests&&<small> · 有 {step.unconfirmed_requests} 次请求的结果需核对</small>}
-        {!!step.decision?.tool_calls.length&&<details className="intermediate-files"><summary>查看材料处理记录</summary>
+        {!!step.decision?.tool_calls?.length&&<details className="intermediate-files"><summary>查看材料处理记录</summary>
           <ol>{step.decision.tool_calls.map(call=><li key={call.number}>
             {runToolLabel(call.tool)} · {call.status==='VERIFIED'?'结果已核验':STATUS[call.status]||'结果未确认'}
             <small> · {isManagedArtifactPath(call.source.path)?materialLabel(call.material):call.source.path}</small>
@@ -50,7 +53,7 @@ export default function BusinessAgentDetails({run,node,agent,editable,onAdopt}:{
         <details className="intermediate-files"><summary>技术详情</summary>
           <p>执行步骤 <code>{id}</code> · 状态 <code>{step.status}</code></p>
           <p>执行 {step.calls} 次 · 模型请求 {step.model_calls} 次</p>
-          {step.decision?.discoveries.map((entry,index)=><p key={index}>查询可用工具 · {entry.available.map(runToolLabel).join('、')||'无匹配项'}
+          {step.decision?.discoveries?.map((entry,index)=><p key={index}>查询可用工具 · {entry.available.map(runToolLabel).join('、')||'无匹配项'}
             {!!entry.authorization_required.length&&` · 需授权 ${entry.authorization_required.map(runToolLabel).join('、')}`}</p>)}
           {step.decision?.reads?.map((entry,index)=><p key={index}>读取材料 · {materialLabel(entry.material)} ·
             {entry.segments.length?`片段 ${entry.segments.join('、')}`:'无匹配片段'}</p>)}

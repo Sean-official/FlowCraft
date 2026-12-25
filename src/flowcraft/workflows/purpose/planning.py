@@ -919,6 +919,8 @@ def suggest_purpose_steps(gateway, workflow: PurposeWorkflowSpec, card: PurposeN
         for step in current['nodes']:
             step.pop('goal_checks', None)
             if step.get('kind') == 'content':
+                if step.get('agent'):
+                    step['agent'].pop('dispatch', None)
                 for port in step['inputs'].values():
                     port['configured'] = port.pop('value', None) is not None
             else:

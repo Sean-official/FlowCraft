@@ -36,7 +36,8 @@ export function defaultOperationTitle(node: PurposeFixedNode): string {
 export function purposeNodeTitle(node: PurposeGraphNode): string {
   if (node.kind === 'purpose') return node.name.trim() || node.purpose.trim().slice(0, 45) || '目的节点';
   if (node.kind === 'computer') return '操作应用界面';
-  if (node.kind === 'content') return node.agent ? '按材料选择工具' : 'AI 内容处理';
+  if (node.kind === 'content') return node.agent?.dispatch ? (node.agent.dispatch.kind==='filter_eq'?'筛选记录':EXTRACTION_LABEL)
+    : node.agent ? '按材料选择工具' : 'AI 内容处理';
   return node.name?.trim() || defaultOperationTitle(node);
 }
 

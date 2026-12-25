@@ -78,7 +78,8 @@
   border-color: #c28e46;
 }
 
-.purpose-card:is([data-execution-state=NEEDS_REVIEW], [data-execution-state=UNKNOWN], [data-execution-state=MODEL_UNCONFIRMED]) {
+.purpose-card:is([data-execution-state=NEEDS_REVIEW], [data-execution-state=WAITING_CHOICE],
+  [data-execution-state=UNKNOWN], [data-execution-state=MODEL_UNCONFIRMED]) {
   --purpose-card-status: var(--review);
   background: var(--review-bg);
   border-color: #a58ac4;
@@ -243,6 +244,13 @@
 
 .purpose-card-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 32px; padding: 2px 8px; color: var(--purpose-card-muted); font-size: 12px; }
 .purpose-card-footer:empty { display: none; }
+.dispatch-badge {
+  display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 6px;
+  background: var(--primary-soft); color: var(--primary-hover); font-weight: 600; white-space: nowrap;
+}
+.dispatch-badge[data-dispatch=agent] { color: var(--review); background: var(--review-bg); }
+.dispatch-badge[data-dispatch=human] { color: var(--warning); background: var(--warning-bg); }
+.purpose-graph[data-density=overview] .dispatch-badge { font-size: 16px; }
 .purpose-card-footer .purpose-icon-button { margin-inline-start: auto; }
 .purpose-card .purpose-card-footer .node-status {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 12px;

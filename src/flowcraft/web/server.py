@@ -26,7 +26,8 @@ from flowcraft.models.deepseek import load_planner_gateway
 from flowcraft.models.metering import append_model_call, append_planning_outcome
 from flowcraft.browser.url_policy import PUBLIC_SITE_POLICY_VERSION
 from flowcraft.workflows.purpose.catalog import PlanningCatalog
-from flowcraft.workflows.nodes.content import describe_image_content_requests, describes_only_web_content, read_selected_image
+from flowcraft.workflows.nodes.content import (describe_image_content_requests, describes_only_web_content,
+                                              optional_content_authorization, read_selected_image)
 from flowcraft.workflows.planner import PlanningFailed
 from flowcraft.workflows.definition import (
     BACKGROUND_ARTIFACT,
@@ -614,6 +615,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
 
     def content_authorization_description(result, steps):
         grant = {'model': content_gateway.settings.model, 'steps': list(steps)}
+        if optional_content_authorization(result, steps):
+            grant.update(optional=True, configured=bool(content_gateway.settings.api_key))
         if requests := describe_image_content_requests(result, include_all=bool(model_budget) or uses_public_browser(result.spec)):
             grant['requests'] = requests
             grant['scope'] = json_digest({'workspace': str(policy.root), 'version': result.spec.digest, **grant})
@@ -879,7 +882,8 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                     job['plan_decision'] = details['decision']
                 node_id = details.get('node')
                 if node_id:
-                    state = {'node_started': 'RUNNING', 'node_completed': 'SUCCEEDED','node_failed': 'FAILED'}.get(kind)
+                    state = {'node_started': 'RUNNING', 'node_completed': 'SUCCEEDED', 'node_failed': 'FAILED',
+                             'dispatch_review_required': 'WAITING_CHOICE'}.get(kind)
                     if state:
                         job['nodes'][node_id]=state
                         job.pop('content_model_progress', None)
@@ -1016,11 +1020,15 @@ def create_app(project_root: Path, workspace: Path, *, gateway=None, port=8765,b
                 content_grant = content_authorization_description(validated, content_steps)
                 if needs_browser and body.browser_authorized and describes_only_web_content(validated):
                     content_authorized = True
-                if (not content_authorized or body.content_model != content_grant['model']
-                        or body.content_scope != content_grant.get('scope')):
+                local_only = content_grant.get('optional') and not content_authorized
+                if local_only and (body.content_model is not None or body.content_scope is not None):
+                    raise problem(403, tagged(Denied('A local run cannot carry a model grant'),
+                                               'MODEL_CONTENT_AUTHORIZATION'))
+                if not local_only and (not content_authorized or body.content_model != content_grant['model']
+                                       or body.content_scope != content_grant.get('scope')):
                     raise problem(403, tagged(Denied('The operator must approve this OpenAI content model'),
                                               'MODEL_CONTENT_AUTHORIZATION'))
-                if not content_gateway.settings.api_key:
+                if not local_only and not content_gateway.settings.api_key:
                     raise problem(422, ModelError('The content model gateway is not configured'))
             authorization = body.goal_authorization
             if has_goal and (authorization is None or not authorization.model):

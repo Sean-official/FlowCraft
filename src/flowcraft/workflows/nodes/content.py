@@ -74,6 +74,14 @@ def read_selected_image(policy, selection):
     return mime, raw
 
 
+def optional_content_authorization(validated, steps):
+    """Only a workflow whose every content step has a local contract may run without a grant."""
+    return bool(steps) and all(
+        (agent := validated.inputs[step].agent) is not None and agent.dispatch is not None
+        for step in steps
+    )
+
+
 def describes_only_web_content(validated):
     """Trace verified file ports. An ordering edge or a local path proves no web provenance."""
     web_outputs = set()
@@ -86,6 +94,9 @@ def describes_only_web_content(validated):
             web_outputs.add(node_id)
             continue
         if isinstance(inputs, ContentProcessInputs):
+            if inputs.agent and inputs.agent.dispatch:
+                # Permission to browse must not implicitly opt into a routing decision.
+                return False
             saw_content = True
             sources = [material.source for material in inputs.materials.values()]
         elif tool == 'data.join':

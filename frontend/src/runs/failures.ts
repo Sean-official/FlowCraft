@@ -51,6 +51,7 @@ export function runReviewKind(run:Run|null):RunReviewKind|undefined {
   }
   if (run.status==='PAUSED' && run.goal_review) return 'goal_review';
   if (run.plan_decision) {
+    if (run.plan_decision.kind==='material_dispatch') return 'plan_choice';
     if (run.plan_decision.kind==='column_binding') return 'column_choice';
     if (run.plan_decision.kind==='browser_page') return 'page_choice';
     if (run.plan_decision.kind==='chart_type') return 'chart_choice';

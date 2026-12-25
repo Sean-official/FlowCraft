@@ -7,7 +7,7 @@ export function fixedRecipe(graph:PurposeWorkflowSpec, run:Run, owner:string, st
   const origin=run.purpose_trace?.steps[stepId];
   const receipt=run.business_agents?.[owner]?.steps[stepId];
   const decision=receipt?.decision;
-  const call=decision?.tool_calls.find(item=>item.number===decision.selected_call);
+  const call=decision?.tool_calls?.find(item=>item.number===decision.selected_call);
   if(!card||origin?.node!==owner||receipt?.status!=='SUCCEEDED'||decision?.status!=='SUCCEEDED'||
     call?.status!=='VERIFIED'||call.tool_version!==1||call.sha256!==decision.output?.sha256)return null;
   const scoped=card.kind==='purpose'?card.subflow:graph;

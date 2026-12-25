@@ -33,8 +33,9 @@ export type PurposeComputerNode = {
 export type MaterialKind = 'text' | 'json' | 'table' | 'image';
 export type ContentMaterial = {kind: MaterialKind; label?: string; value?: WorkspaceFileInput};
 export type AgentTool = 'data.transform' | 'json.select' | 'text.search' | 'artifact.read_slice';
+export type MaterialDispatch = Extract<BusinessGoal,{kind:'filter_eq'|'selection'}>;
 export type AgentOptions = {version?:1;tools:AgentTool[];initial_tools?:AgentTool[];
-  max_model_calls?:number;max_tool_calls?:number;max_tokens?:number};
+  max_model_calls?:number;max_tool_calls?:number;max_tokens?:number;dispatch?:MaterialDispatch};
 export type PurposeContentNode = {
   id: string;
   kind: 'content';

@@ -6,7 +6,7 @@ import re
 import time
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, TypeAdapter, ValidationError
+from pydantic import Field, StrictBool, StrictInt, StrictStr, TypeAdapter
 
 from flowcraft.artifacts.data_transform import DATA_SOURCE_SUFFIXES, DATA_TRANSFORM, transform_table
 from flowcraft.artifacts.json_selection import JSON_SELECT, select_json
@@ -186,7 +186,9 @@ def agent_step_receipt(control, node):
     if not records:
         return None
     uncertain = any(row['state'] in {'IN_FLIGHT', 'UNKNOWN'} for row in requests)
-    return {**records.get('stop', {'status': 'NEEDS_REVIEW' if uncertain else 'RUNNING'}),
+    waiting = uncertain or 'dispatch_offer' in records and 'dispatch_result' not in records
+    return {**records.get('stop', {'status': 'NEEDS_REVIEW' if waiting else 'RUNNING'}),
+            **({'dispatch': records.get('dispatch_result', records['dispatch'])} if 'dispatch' in records else {}),
             'model_calls': len(requests), 'tokens_charged': sum(row['tokens'] for row in requests),
             'reads': [value for key, value in records.items() if key.startswith('read:')],
             'checkpoints': [value for key, value in records.items() if key.startswith('stage:')],
@@ -290,10 +292,19 @@ def _use_tool(tools, node, action, number, raw, evidence, settings, loaded, outp
     return content, observation
 
 
+def _parse_tool_decision(answer):
+    if isinstance(answer, dict) and answer.keys() == {'decision'} and isinstance(answer['decision'], dict):
+        answer = answer['decision']
+    if isinstance(answer, dict) and answer.get('action') == 'call' and isinstance(parameters := answer.get('parameters'), dict):
+        answer = {**answer, 'parameters': {key: value for key, value in parameters.items() if value is not None}}
+    return _decision.validate_python(answer)
+
+
+def decision_input_bound(prompt, tail, system, schema):
+    return len((prompt + tail + system + _encode(schema)).encode('utf-8')) + 256
+
+
 def _model_decision(tools, node, round_number, prompt, tail, images, evidence, settings, *, indexed=False):
-    control = tools.control
-    gateway = tools.content_gateway
-    model = getattr(getattr(gateway, 'settings', None), 'model', '')
     system, schema = (_INDEX_SYSTEM, _INDEX_SCHEMA) if indexed else (_SYSTEM, _RESPONSE_SCHEMA)
     if {'text.search','artifact.read_slice'}.intersection(settings.tools):
         from copy import deepcopy
@@ -303,7 +314,20 @@ def _model_decision(tools, node, round_number, prompt, tail, images, evidence, s
         for key, field in (('query', _TEXT), ('start', _INT), ('limit', _INT)):
             options['properties'][key] = _nullable(field)
             options['required'].append(key)
-    input_bound = len((prompt + tail + system + _encode(schema)).encode('utf-8')) + 256
+    return request_decision(tools, node, round_number, prompt, tail, images, evidence, settings,
+                            system=system, schema=schema, parse=_parse_tool_decision,
+                            template='material_agent_indexed' if indexed else 'material_agent')
+
+
+def request_decision(tools, node, round_number, prompt, tail, images, evidence, settings, *,
+                     system, schema, parse, template):
+    """Persist the exact request identity and charge every material decision through the same ledger."""
+    if tools.content_authorized is not True:
+        raise _blocked('MODEL_CONTENT_AUTHORIZATION')
+    control = tools.control
+    gateway = tools.content_gateway
+    model = getattr(getattr(gateway, 'settings', None), 'model', '')
+    input_bound = decision_input_bound(prompt, tail, system, schema)
     input_bound += sum(content_image_token_reserve(model, item['width'], item['height'])
                        for item in evidence.values() if item['kind'] == 'image')
     request_id = _request_prefix(node) + str(round_number)
@@ -321,8 +345,8 @@ def _model_decision(tools, node, round_number, prompt, tail, images, evidence, s
         available=gateway is not None and bool(getattr(getattr(gateway, 'settings', None), 'api_key', True)))
     if cached is not None:
         try:
-            return _decision.validate_python(cached)
-        except ValidationError:
+            return parse(cached)
+        except ValueError:
             raise Conflict('Saved material agent decision is invalid') from None
 
     def observe_stream(phase):
@@ -344,7 +368,7 @@ def _model_decision(tools, node, round_number, prompt, tail, images, evidence, s
     started = time.monotonic()
     try:
         answer, metrics = call_json(gateway, prompt, system_prompt=system, trailing_prompt=tail,
-            role='content', template='material_agent_indexed' if indexed else 'material_agent',
+            role='content', template=template,
             schema_version=_TEMPLATE_VERSION, schema=schema,
             record=lambda receipt: control.record_model_call(request_id, receipt),
             max_output_tokens=max_output, observe_stream=observe_stream,
@@ -360,11 +384,7 @@ def _model_decision(tools, node, round_number, prompt, tail, images, evidence, s
             raise ReplayBlocked('Material agent model request has an unconfirmed outcome') from None
         raise
     try:
-        if answer.keys() == {'decision'} and isinstance(answer['decision'], dict):
-            answer = answer['decision']
-        if answer.get('action') == 'call' and isinstance(parameters := answer.get('parameters'), dict):
-            answer = {**answer, 'parameters': {key: value for key, value in parameters.items() if value is not None}}
-        decision = _decision.validate_python(answer)
+        decision = parse(answer)
         # Require finite JSON, including the values inside tool parameter objects.
         _encode(decision.model_dump(mode='json'))
     except (ValueError, RecursionError):
@@ -382,9 +402,15 @@ def run_material_agent_node(tools, node, arguments):
     control = tools.control
     _save(control, node, 'start', {'status': 'RUNNING'})
     try:
+        if arguments['agent'].dispatch is not None:
+            from flowcraft.workflows.nodes.material_dispatch import dispatch_material
+            return dispatch_material(tools, node, arguments)
         return _process(tools, node, arguments)
     except Exception as error:
         code = failure_for(error)['code']
+        if code == 'MATERIAL_DISPATCH_CHOICE':
+            # The operator's decision will be consumed at this same checkpoint.
+            raise
         status = {'ReplayBlocked': 'NEEDS_REVIEW', 'Denied': 'REJECTED', 'RunCancelled': 'CANCELLED',
                   'BudgetExceeded': 'BUDGET_EXCEEDED'}.get(type(error).__name__, 'FAILED')
         _save_stop(control, node, {'status': status, 'stop_code': code})

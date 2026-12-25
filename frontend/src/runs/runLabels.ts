@@ -5,11 +5,17 @@ import type {PurposeGraph, PurposeTrace} from '../workflows/purpose/types';
 import {TOOLS,type ToolName} from '../workflows/tools';
 import type {OutputRef} from '../workflows/types';
 import {displayRunStatus} from './failures';
-import {STATUS,type PendingApproval,type Run,type RunReviewKind,type RunSummary} from './types';
+import {STATUS,type DispatchReceipt,type PendingApproval,type Run,type RunReviewKind,type RunSummary} from './types';
 
 const OTHER_TOOL_LABELS:Record<string,string>={'ai.process_content':'AI 内容处理','text.search':'查找正文',
   'artifact.read_slice':'读取材料片段','browser.archive':'使用备用归档',
-  'browser.pagination':'通过页码继续采集','chart.bar':'改用条形图'};
+  'browser.pagination':'通过页码继续采集','chart.bar':'改用条形图','material_dispatch':'确认处理依据'};
+
+export const dispatchRouteLabel:Record<DispatchReceipt['route'],string>={local:'本地工具',agent:'AI 委派',human:'人工确认'};
+
+export function stepDispatch(run:Run|undefined,id:string) {
+  return Object.values(run?.business_agents??{}).find(agent=>agent.steps[id])?.steps[id].decision?.dispatch;
+}
 
 export function resolveExecutionStep(workflow:PurposeGraph|undefined,trace:PurposeTrace|undefined,id:string) {
   const origin=trace?.steps[id];

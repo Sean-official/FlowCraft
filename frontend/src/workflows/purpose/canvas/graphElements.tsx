@@ -46,6 +46,7 @@ const executionStatusIcons: Record<string, typeof Circle> = {
   PAUSED: Pause,
   UNKNOWN: AlertTriangle,
   WAITING_APPROVAL: Clock,
+  WAITING_CHOICE: Clock,
 };
 const pausedMarkIcons = {changed:PencilLine,recalculate:RotateCcw,retained:Check,pending:Clock,affected:GitBranch};
 
@@ -141,7 +142,8 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
   const signature = [...inputs.map(port => inputHandleId(port.name)), ...outputs.map(port => outputHandleId(port.name))].join(',');
   useEffect(() => {recalculate(id);}, [id, recalculate, signature]);
   const title = purposeNodeTitle(spec);
-  const Icon = spec.kind === 'purpose' ? Target : spec.kind === 'content' ? Sparkles :
+  const Icon = spec.kind === 'purpose' ? Target : spec.kind === 'content'
+    ? spec.agent?.dispatch?TOOL_ICONS[spec.agent.dispatch.kind==='filter_eq'?'data.transform':'json.select']:Sparkles :
     spec.kind === 'computer' ? TOOL_ICONS['app.background_artifact'] : TOOL_ICONS[spec.tool];
   const readOnly = data.locked || diff === 'removed';
   const orderTarget = {type: 'order', node: id} as const;
@@ -180,12 +182,15 @@ function GraphCard({id, data, selected}: NodeProps<CanvasNode>) {
       <div>{outputs.map(port => <PortRow key={port.name} port={progress?.readback&&port.name==='path'?{...port,label:'核验结果'}:port}
         id={id} title={title} direction="out" removable={diff === 'removed'} />)}</div>
     </div>}
-    <CardFacts planned={progress?.phase&&state==='RUNNING'?[{label:'进度',value:progress.phase}]:planned} receipt={receipt}/>
+    <CardFacts planned={progress?.phase&&state==='RUNNING'?[{label:'进度',value:progress.phase}]
+      :receipt?.dispatch?planned.filter(item=>item.label!=='执行'):planned} receipt={receipt}/>
     {editable&&actions.parameters(id)}
     <div className="purpose-card-footer">
       {diff && <span className={`purpose-preview-chip ${diff}`}><ChangeIcon size={13} aria-hidden="true"/>{CHANGE_LABELS[diff]}</span>}
       {details && <StepControls id={spec.id} title={title} steps={details.steps} expanded={details.expanded} onToggle={details.toggle} />}
       {state && <TaskStatus state={state} title={title}/>}
+      {receipt?.dispatch&&<span className="dispatch-badge" data-dispatch={receipt.dispatch.route}
+        title={receipt.detail||receipt.value}>{receipt.dispatch.label}</span>}
       {pausedMarks && [...pausedMarks].map(mark=>{
         if(diff&&mark==='changed')return null;
         const MarkIcon=pausedMarkIcons[mark];

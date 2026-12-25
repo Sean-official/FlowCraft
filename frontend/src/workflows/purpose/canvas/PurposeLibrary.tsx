@@ -149,8 +149,8 @@ export default function PurposeLibrary({disabled,nested,available,capabilities,c
     if(matches([categoryOf(tool),title,captions[tool],searchTerms[tool],tool].join(' '))) addTool(tool,title,captions[tool]||description);
   }
   const ai='AI 与应用';
-  if(contentAvailable&&matches('AI 内容处理 归纳 比较 提取 改写')){
-    entries.push({key:'content',group:ai,title:'AI 内容处理',detail:'总结、比较或改写材料',icon:Sparkles,
+  if(contentAvailable&&matches('AI 内容处理 归纳 比较 提取 改写 本地优先 按需委派 动态分派')){
+    entries.push({key:'content',group:ai,title:'AI 内容处理',detail:'归纳、改写或按需委派材料处理',icon:Sparkles,
       operation:'content',accessible:'添加 AI 内容处理',action:()=>choose({content:true})});
   }
   const showApps=matches('操作应用界面 选择应用 后台操作 电脑操作');
